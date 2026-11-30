@@ -177,16 +177,19 @@ if (_recheckParam) {
 }
 updateButtons();
 
-// LabPay の「校閲する」で開かれた場合、?src の原稿(PDF)を取得して校閲モードに載せる。
-// src は pay.nkmr.io 限定。校閲結果の返却先(cb/cbt)は appState に保持し、URLからは消す。
+// LabPay の「校閲する」や tex.nkmr.io の「校正へ」で開かれた場合、?src の原稿(PDF)を取得して校閲モードに載せる。
+// src は HANDOFF_HOSTS 限定(どちらも期限つき署名の住所を渡してくる)。校閲結果の返却先(cb/cbt)は LabPay だけ。
+// appState に保持し、URLからは消す。
+// ※許可先は関数の中に置く(この関数は上の最上位コードから先に呼ばれるので、外の const だと初期化前で落ちる)
 async function maybeLoadFromHandoff() {
+  const HANDOFF_HOSTS = ['pay.nkmr.io', 'tex.nkmr.io'];
   const p = new URLSearchParams(location.search);
   const src = p.get('src');
   if (!src) return;
 
   let u;
   try { u = new URL(src); } catch { return; }
-  if (u.protocol !== 'https:' || u.hostname !== 'pay.nkmr.io') {
+  if (u.protocol !== 'https:' || !HANDOFF_HOSTS.includes(u.hostname)) {
     alert('不正な転送元です。');
     return;
   }
