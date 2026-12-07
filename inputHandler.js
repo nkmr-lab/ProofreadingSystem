@@ -29,6 +29,7 @@ function classifyGesture(dx, dy, pathLen){
 }
 
 export function keydownEvent(event){
+  if (event.target?.closest?.('input, textarea, .share-modal')) return;   // 入力中の矢印でページをめくらない
   switch(event.key) {
     case 'ArrowRight': changePage(1); break;
     case 'ArrowLeft': changePage(-1); break;

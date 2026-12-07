@@ -12,6 +12,7 @@ export function updateButtons() {
     // 速度トグル/静的モードは閲覧時のみ。既定は隠し、閲覧ブランチで出す。
     setHidden('speedToggle', true);
     setHidden('staticMode', true);
+    setHidden('requestCurrent', true);
     if( appState.isCheckerMode == false ){
         setDashboardHidden(true);   // 閲覧時はダッシュボードを隠す
         setHidden('downloadPdf', false);   // PDFダウンロードは閲覧時に出す（共有された校正なのでDL可）
@@ -135,6 +136,9 @@ export function updateButtons() {
             // 録音終了ボタンも録音中はふわふわ（開始ボタンと同じく「押せる」合図）
             const stopB = document.getElementById('recordStop');
             if (stopB) stopB.classList.toggle('blink', appState.isRecording);
+            // 開いた原稿を人に依頼する。すでに誰かの依頼で開いているときは出さない。
+            setHidden('requestCurrent', !loggedIn || appState.isRecording || appState.noRequest
+                || !!(appState.reqUuid || appState.mrKey || appState.reviewCb));
             setHidden('downloadPdf', appState.isRecording);   // 録音中以外はPDFダウンロードを出す
         } else {
             document.body.style.overflow = "auto";

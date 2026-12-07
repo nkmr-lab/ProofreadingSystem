@@ -30,6 +30,9 @@ $logoutUrl = nkmrauth_logout_url();
 <input type="button" id='homeButton' class="btn btn--icon" onclick="location.href='/'" value="🏚️">
 <button id="shareReview" class="btn btn--primary btn--hoverlabel" style="display:none;" title="共有">🔗<span class="btn-label"> 共有</span></button>
 <button id="deleteReview" class="btn btn--danger btn--hoverlabel" style="display:none;" title="削除">🗑️<span class="btn-label">削除</span></button>
+<?php if ($me): ?>
+<button id="requestCurrent" class="btn btn--primary" style="display:none;" title="この原稿のチェックを人に依頼する">📨 依頼する</button>
+<?php endif; ?>
 <button id="downloadPdf" class="btn btn--neutral btn--hoverlabel" style="display:none;" title="表示中のPDFをダウンロード">⬇️<span class="btn-label"> PDF</span></button>
 <button id="speedToggle" class="btn btn--neutral btn--hoverlabel" style="display:none;" title="再生速度を変える">⏩<span class="btn-label"> 再生速度</span></button>
 <div id="speedButtons" class="speedButtons" style="display:none;">

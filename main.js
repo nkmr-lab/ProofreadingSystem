@@ -17,7 +17,7 @@ import { loadMyHistory, bindHistoryReload } from './historyHandler.js';
 import { openShareDialog } from './shareHandler.js';
 import { hud, hudEnabled } from './debugHud.js';
 import { setDebugEnabled } from './debugOverlay.js';
-import { initRequestUI, loadRequestForCheck, loadInReviewForCheck, loadReviewForRecheck } from './requestHandler.js';
+import { initRequestUI, openRequestForCurrent, loadRequestForCheck, loadInReviewForCheck, loadReviewForRecheck } from './requestHandler.js';
 
 document.addEventListener('keydown', (event) => keydownEvent(event));
 
@@ -38,6 +38,7 @@ document.getElementById('recordStop')?.addEventListener('click', stopRecording);
 document.getElementById('recordPause')?.addEventListener('click', togglePauseRecording);
 document.getElementById('deleteReview')?.addEventListener('click', () => deleteReviewFromServer(appState.uuid));
 document.getElementById('shareReview')?.addEventListener('click', openShareDialog);
+document.getElementById('requestCurrent')?.addEventListener('click', () => openRequestForCurrent());
 document.getElementById('downloadPdf')?.addEventListener('click', downloadCurrentPdf);
 
 // 表示中のPDFをダウンロード。読み込んだFile（チェック/原稿表示）を優先、無ければURL（ビューア）。
@@ -171,7 +172,7 @@ if (_recheckParam) {
 } else {
   initFileInputButton();
   await maybeLoadFromHandoff();   // LabPay からの原稿受け取り
-  loadMyHistory();               // ホーム：依頼/共有/履歴
+  if (!getUploadedPDFFile()) loadMyHistory();   // ホーム：依頼/共有/履歴（原稿を受け取ったら出さない）
   bindHistoryReload();           // ホーム：🔄 届いた依頼を再読み込み
   initRequestUI();               // ホーム：原稿チェックを依頼するボタン
 }
@@ -208,6 +209,9 @@ async function maybeLoadFromHandoff() {
     loadPdfFile(file);
     // トークンをアドレスバー/共有に残さない
     history.replaceState({}, '', location.pathname);
+
+    // 誰かの依頼で来たのではない(tex.nkmr.io から)なら、人に頼むか自分でチェックするかを選んでもらう。
+    if (appState.loggedIn && !cb) openRequestForCurrent({ choose: true });
 
     // ログイン中なら「被依頼」としてpr側に自己登録（PDFコピーを保存し、後で📥一覧から再開できるように）。
     // ＝共有シークレット不要。受けた本人として登録するので email 不一致も起きない。

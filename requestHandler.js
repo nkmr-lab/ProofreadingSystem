@@ -2,7 +2,7 @@
 //  依頼者: PDFをアップロード→相手(複数)を選んで依頼。
 //  レビュアー: /?req=<uuid> で原稿をチェック(録音)モードで開き、保存で結果が依頼に紐づく。
 import { appState } from './appState.js';
-import { loadPdfFile } from './pdfHandler.js';
+import { loadPdfFile, getUploadedPDFFile } from './pdfHandler.js';
 import { escapeHtml, fetchRoster, renderMemberPicker, setPickerStatus } from './subModule.js';
 
 // ===== 依頼者側：作成フロー =====
@@ -20,13 +20,22 @@ export function initRequestUI(){
     btn.disabled = true; btn.textContent = 'アップロード中…';
     try {
       const uuid = await uploadPdf(file);
-      await openRequestModal(uuid, file.name);
+      await openRequestModal(async () => uuid, file.name);
     } catch (e) {
       alert('アップロードに失敗しました: ' + (e.message || e));
     } finally {
       btn.disabled = false; btn.textContent = old;
     }
   });
+}
+
+// 開いている原稿を人に依頼する（ツールバーの📨・tex.nkmr.io から来たとき）。
+// 送る瞬間まではアップロードしない（「自分でチェック」を選んだ人の原稿をサーバに残さない）。
+export function openRequestForCurrent({ choose = false } = {}){
+  const file = getUploadedPDFFile();
+  if (!file || appState.isBusy || appState.isRecording) return;
+  let uuid = null;   // 送信に失敗して押し直しても、二重にアップロードしない
+  return openRequestModal(async () => (uuid ||= await uploadPdf(file)), file.name, choose);
 }
 
 async function uploadPdf(file){
@@ -38,7 +47,8 @@ async function uploadPdf(file){
   return data.uuid;
 }
 
-async function openRequestModal(uuid, filename){
+// getUuid: 原稿の uuid を返す関数。choose: 「自分でチェックする」も選べる形で出す。
+async function openRequestModal(getUuid, filename, choose = false){
   closeRequestModal();
   const backdrop = document.createElement('div');
   backdrop.className = 'share-backdrop';
@@ -47,7 +57,7 @@ async function openRequestModal(uuid, filename){
   backdrop.innerHTML = `
     <div class="share-modal" role="dialog" aria-modal="true">
       <div class="share-head">
-        <span>📨 チェックを依頼</span>
+        <span>${choose ? '誰がチェックしますか？' : '📨 チェックを依頼'}</span>
         <button id="reqClose" class="btn btn--icon" title="閉じる">✕</button>
       </div>
       <div class="req-file">原稿：${escapeHtml(filename)}</div>
@@ -56,12 +66,14 @@ async function openRequestModal(uuid, filename){
       <textarea id="reqMessage" class="req-message" placeholder="ひとこと（任意）"></textarea>
       <div class="share-foot">
         <span id="reqStatus" class="share-status"></span>
+        ${choose ? '<button id="reqSelf" class="btn btn--neutral">自分でチェックする</button>' : ''}
         <button id="reqSend" class="btn btn--primary">依頼する</button>
       </div>
     </div>`;
   document.body.appendChild(backdrop);
   document.getElementById('reqClose').addEventListener('click', closeRequestModal);
-  document.getElementById('reqSend').addEventListener('click', () => sendRequest(uuid));
+  document.getElementById('reqSelf')?.addEventListener('click', closeRequestModal);
+  document.getElementById('reqSend').addEventListener('click', () => sendRequest(getUuid));
 
   const membersEl = document.getElementById('reqMembers');
   try {
@@ -81,7 +93,7 @@ function renderMembers(users){
   return renderMemberPicker(users, { gradeFilter: REVIEWER_GRADES, withName: true });
 }
 
-async function sendRequest(uuid){
+async function sendRequest(getUuid){
   const checked = Array.from(document.querySelectorAll('#reqMembers input[type="checkbox"]:checked'));
   if (checked.length === 0){ setStatus('相手を1人以上選んでください', true); return; }
   const reviewers = checked.map(c => ({ user: c.value, name: c.dataset.name || c.value }));
@@ -89,6 +101,7 @@ async function sendRequest(uuid){
   const btn = document.getElementById('reqSend');
   btn.disabled = true; setStatus('送信中…', false);
   try {
+    const uuid = await getUuid();
     const res = await fetch('api.php', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -145,6 +158,7 @@ export async function loadReviewForRecheck(uuid){
     const pres = await fetch('files/' + encodeURIComponent(uuid) + '.pdf');
     if (!pres.ok) throw new Error('PDF ' + pres.status);
     const blob = await pres.blob();
+    appState.noRequest = true;   // 題が無いので、ここからの依頼は出さない
     loadPdfFile(new File([blob], 'document.pdf', { type: 'application/pdf' }));
     // req/mr の紐付けはしない（単独の再チェック）。appState.uuid=null のまま＝保存時に新UUIDで作成。
   } catch (e) {

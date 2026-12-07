@@ -20,6 +20,7 @@ export const appState = {
     reviewCb: null,     // LabPay校閲連携: {cb, cbt} 保存成功時に結果URLを返す
     uuid: null,
     reqUuid: null,      // チェック依頼としてレビュー中なら、その依頼(原稿)のuuid。保存時に request_done で紐づけ
+    noRequest: false,   // 開いている原稿を人に依頼するボタン(📨)を出さない
     viewOnly: false,    // 依頼原稿を閲覧のみで開いている（被依頼者でない研究室メンバー）。録音/手書き不可
     pdfUrl: null,       // 閲覧中PDFのダウンロード用URL（ビューアはFileを持たないのでURLで配る）
     staticMode: false,  // 静的モード（校正の全書き込みをページ単位で表示・サムネ一覧）
