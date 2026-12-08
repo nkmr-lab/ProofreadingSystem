@@ -469,10 +469,12 @@ if ($method === 'POST') {
                 fn($x) => $x !== ''
             ));
             $docTitle = trim((string)($owner['title'] ?? '')); if ($docTitle === '') $docTitle = '(無題のPDF)';
+            // #labpay は全員が見るので、誰宛てかを必ず入れる（無いと見た人が自分宛てだと思う）
+            $revText = implode('、', array_map(fn($n) => "{$n} さん", $revNameList));
             notify_labpay([
                 'source'        => 'pr.nkmr.io',
                 'to_names'      => $revNameList,   // 各レビュアー本人へ（通知タブ＋Slack DM）
-                'body'          => "📝 {$reqName} さんから原稿チェック依頼: 「{$docTitle}」\n→ https://pr.nkmr.io/{$uuid}",
+                'body'          => "📝 {$reqName} さんから {$revText}への原稿チェック依頼:「{$docTitle}」\n→ https://pr.nkmr.io/{$uuid}",
                 'slack_channel' => '#labpay',
             ]);
             echo json_encode(['status' => 'success', 'uuid' => $uuid, 'count' => count($reviewers)], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
