@@ -182,7 +182,7 @@ function list_requests_out($filesDir, $me) {
         $rr = $o['review_request'];
         $reviewers = [];
         foreach (($rr['reviewers'] ?? []) as $user => $r) {
-            $reviewers[] = ['user' => $user, 'name' => $r['name'] ?? $user, 'status' => $r['status'] ?? 'pending', 'result_uuid' => $r['result_uuid'] ?? null];
+            $reviewers[] = ['user' => $user, 'name' => $r['name'] ?? $user, 'status' => $r['status'] ?? 'pending', 'result_uuid' => $r['result_uuid'] ?? null, 'at' => $r['at'] ?? null];   // at=返ってきた日時(research.nkmr.io が読む)
         }
         $items[] = ['uuid' => $u, 'title' => $o['title'] ?? '', 'message' => $rr['message'] ?? '', 'created' => $rr['created'] ?? ($o['created'] ?? ''), 'reviewers' => $reviewers];
     }
