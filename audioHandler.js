@@ -106,11 +106,19 @@ export async function stopRecordingAndUpload({ allowDownloadOnFail = true } = {}
   if (!mediaRecorder || !appState.isRecording) return {status: 'error'};
 
   const uuid = currentUuid;
+
+  // ★一時停止(paused)のまま stop() すると Safari/iOS では 'stop' イベントが発火せず、
+  //   この await が永久に解決しない＝「保存中…」のまま終わらない。先に resume() して解消する。
+  try { if (mediaRecorder.state === 'paused') mediaRecorder.resume(); } catch (_) {}
+
   const stopped = new Promise((resolve) => {
     mediaRecorder.addEventListener('stop', resolve, { once: true });
+    // 保険: 何らかの理由で stop が来なくても先へ進む（音声は start(1000) で1秒毎に蓄積済み）。
+    setTimeout(resolve, 4000);
   });
 
-  mediaRecorder.stop();
+  try { mediaRecorder.requestData?.(); } catch (_) {}   // 直近の未確定チャンクを吐かせてから止める
+  try { mediaRecorder.stop(); } catch (_) {}
   await stopped;
 
   // Blob生成（救済のため保持）
@@ -149,11 +157,16 @@ export async function stopRecordingLocalOnly() {
   dbg('AUDIO_MIME', AUDIO_MIME);
   dbg('mediaRecorder.state before stop', mediaRecorder.state);
 
+  // ★サーバ録音と同様、一時停止のまま stop() すると 'stop' が来ずハングするので先に resume。
+  try { if (mediaRecorder.state === 'paused') mediaRecorder.resume(); } catch (_) {}
+
   const waitStop = new Promise((resolve) => {
     mediaRecorder.addEventListener('stop', () => {
       dbg('event: stop fired');
       resolve();
     }, { once: true });
+    // 保険: stop が来なくても先へ進む（蓄積済みチャンクで blob を作る）。
+    setTimeout(resolve, 4000);
   });
 
   const onData = (e) => {
