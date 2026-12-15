@@ -66,7 +66,7 @@ function ensureStyle() {
   if (document.getElementById('wt-style')) return;
   const css = `
   .wt-container{position:fixed; overflow-y:auto; overflow-x:hidden; background:#ececed;
-    -webkit-overflow-scrolling:touch; touch-action:pan-y; z-index:40; padding:8px 0 40vh;}
+    -webkit-overflow-scrolling:touch; touch-action:pan-y; z-index:40; padding:8px 0 20vh;}
   .wt-strip{position:relative; width:100%; margin:0 auto 8px; background:#fff;
     box-shadow:0 1px 4px rgba(0,0,0,.18);}
   .wt-strip .wt-ph{position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
@@ -155,25 +155,26 @@ function updateToggleLabel() {
   b.classList.toggle('is-drawing', state.active);
 }
 
-// 通常ビューの描画域(pdf-container)に重ねて配置
-function positionContainer() {
+// 通常ビューの描画域の「上端」に合わせて置き、そこから画面下端まで広げる。
+// （pdf-container は height:100% で画面下まで届かないことがあり、その高さに合わせると
+//   下に無駄な空白帯が出る。上端だけ借りて高さは innerHeight まで使う。）
+function containerTop() {
   const pc = document.getElementById('pdf-container');
+  if (pc) {
+    const r = pc.getBoundingClientRect();
+    if (r.height && r.top >= 0) return r.top;   // pc 表示中はその上端
+  }
+  const tb = document.querySelector('.toolbar');
+  return tb ? tb.getBoundingClientRect().bottom : 96;   // pc 非表示(退室後/resize中)はツールバー下
+}
+function positionContainer() {
   const c = state.container;
   if (!c) return;
-  const r = pc ? pc.getBoundingClientRect() : { left: 0, top: 96, width: window.innerWidth, height: window.innerHeight - 96 };
-  // pc が display:none だと rect が0になり得るので、その場合はツールバー下〜画面下で代替
-  if (!r.width || !r.height) {
-    const tb = document.querySelector('.toolbar');
-    const top = tb ? tb.getBoundingClientRect().bottom : 96;
-    c.style.left = '0px'; c.style.top = top + 'px';
-    c.style.width = window.innerWidth + 'px';
-    c.style.height = (window.innerHeight - top) + 'px';
-    return;
-  }
-  c.style.left = r.left + 'px';
-  c.style.top = r.top + 'px';
-  c.style.width = r.width + 'px';
-  c.style.height = r.height + 'px';
+  const top = containerTop();
+  c.style.left = '0px';
+  c.style.top = top + 'px';
+  c.style.width = window.innerWidth + 'px';
+  c.style.height = (window.innerHeight - top) + 'px';
 }
 
 function onResize() {
