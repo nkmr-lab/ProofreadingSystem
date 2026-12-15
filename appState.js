@@ -24,6 +24,7 @@ export const appState = {
     viewOnly: false,    // 依頼原稿を閲覧のみで開いている（被依頼者でない研究室メンバー）。録音/手書き不可
     pdfUrl: null,       // 閲覧中PDFのダウンロード用URL（ビューアはFileを持たないのでURLで配る）
     staticMode: false,  // 静的モード（校正の全書き込みをページ単位で表示・サムネ一覧）
+    webtoonActive: false,  // スマホ縦読み（ウェブトゥーン）表示中。ツールバーの出し分けに使う（＜前/次＞を隠す等）
     hasCleanAudio: false,  // クリーン音声(.clean.m4a)が生成済みか（切替トグルの表示判定）
 
     mrKey: null,        // LabPay作業中タスク(review_id_reviewer_row_id)としてレビュー中なら、保存後 inreview_done で消す

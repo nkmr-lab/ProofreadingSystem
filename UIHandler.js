@@ -165,6 +165,12 @@ export function updateButtons() {
             setHidden('homeButton', true);
         }
     }
+
+    // 縦読み（ウェブトゥーン）中はページ送りの概念が無いので ＜前/次＞ を隠す（スッキリ）。
+    if (appState.webtoonActive) {
+        setHidden('prev-page', true);
+        setHidden('next-page', true);
+    }
 }
 
 // 再生速度ボタンの初期化。updateButtons から何度も呼ばれるので、

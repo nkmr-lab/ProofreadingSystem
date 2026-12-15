@@ -15,6 +15,7 @@ import { pdfDoc, paths } from './pdfHandler.js';
 import { appState } from './appState.js';
 import { generateSVGPath } from './htmlHandler.js';
 import { calculateMedianPressure } from './subModule.js';
+import { updateButtons } from './UIHandler.js';
 import {
   DrawingMode,
   getWidthFromPressure,
@@ -112,6 +113,8 @@ export function enterWebtoon() {
   }
 
   state.active = true;
+  appState.webtoonActive = true;
+  try { updateButtons(); } catch {}   // ＜前/次＞ を隠す等、ツールバーを縦読み用に
   positionContainer();
   // 通常ビューを隠す（pdfSVG はそのまま＝状態保持）
   const pc = document.getElementById('pdf-container');
@@ -130,6 +133,7 @@ export function enterWebtoon() {
 export function exitWebtoon() {
   if (!state.active) return;
   state.active = false;
+  appState.webtoonActive = false;
 
   window.removeEventListener('resize', onResize);
   clearStrips();
@@ -140,6 +144,7 @@ export function exitWebtoon() {
   if (pc) pc.style.display = '';
   // 縦読み中に増えた書き込みを通常ビューにも反映
   try { redrawVisibleNow(); } catch {}
+  try { updateButtons(); } catch {}   // ＜前/次＞ を戻す等
   updateToggleLabel();
 }
 
