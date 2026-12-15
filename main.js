@@ -18,6 +18,7 @@ import { openShareDialog } from './shareHandler.js';
 import { hud, hudEnabled } from './debugHud.js';
 import { setDebugEnabled } from './debugOverlay.js';
 import { initRequestUI, openRequestForCurrent, loadRequestForCheck, loadInReviewForCheck, loadReviewForRecheck } from './requestHandler.js';
+import { initWebtoon, isWebtoonActive, webtoonUndo } from './webtoonHandler.js';
 
 document.addEventListener('keydown', (event) => keydownEvent(event));
 
@@ -28,7 +29,9 @@ for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) {
 }
 document.getElementById('next-page').addEventListener('click', () => changePage(1));
 document.getElementById('prev-page').addEventListener('click', () => changePage(-1));
-document.getElementById('undo').addEventListener('click', undoLast);
+document.getElementById('undo').addEventListener('click', () => {
+  if (isWebtoonActive()) webtoonUndo(); else undoLast();   // 縦読み中は webtoon 側の戻す
+});
 document.getElementById('drawing-mode').addEventListener('click', toggleDrawingMode);
 document.getElementById('importZipBtn')?.addEventListener('click', () => { document.getElementById('importZipInput')?.click(); });
 document.getElementById('importZipInput')?.addEventListener('change', importZipFile);
@@ -103,6 +106,9 @@ const _pdfSVGEl = document.getElementById('pdfSVG');
 initViewport(_pdfSVGEl, document.getElementById('pdf-container'));
 attachViewportGestures(_pdfSVGEl);
 attachEdgeSwipeNav(_pdfSVGEl);   // Pen ON/Touch OFF 時、指の横スワイプでページめくり
+
+// スマホ縦読み（ウェブトゥーン）トグルの配線。通常ビューには影響しない（webtoonHandlerに隔離）。
+initWebtoon();
 
 // デバッグHUD(?dbg=1)：起動を1行出し、SVGに届く生ポインタイベントを常時記録。
 // 描画が壊れている/リスナ未装着でも「イベントがSVGに届いているか」を切り分けられる。

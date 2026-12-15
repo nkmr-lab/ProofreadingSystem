@@ -57,6 +57,7 @@ $logoutUrl = nkmrauth_logout_url();
 
 <button id="drawing-mode" class="btn btn--neutral" disabled>[描く] 消す</button>
 <button id="undo" class="btn btn--neutral" title="戻す（元に戻す）" aria-label="戻す" disabled>↩️</button>
+<button id="webtoonToggle" class="btn btn--neutral" title="スマホ向け縦読み（ウェブトゥーン）に切替" style="display:none;">📜 縦読み</button>
 
 <div id="pdfControls">
 <button id="file-select-button" class="btn btn--primary">PDF読込</button>

@@ -35,9 +35,19 @@ export const DrawingMode = (() => {
 const pdfSVG = document.getElementById('pdfSVG');
 
 const localHiddenIdsByPage = new Map(); // page -> Set(ids)
-function getHiddenSet(page) {
+// 縦読み(webtoon)モードも同じ「非表示」状態を共有するため export する
+// （通常ビューと縦読みで消去/戻すの見え方を一致させる）。
+export function getHiddenSet(page) {
   if (!localHiddenIdsByPage.has(page)) localHiddenIdsByPage.set(page, new Set());
   return localHiddenIdsByPage.get(page);
+}
+
+// 縦読みから1本のストロークを「非表示」にして（戻す/消す）、録音中なら消去イベントも残す。
+// 通常ビューの redrawVisibleNow も同じ hidden セット＋timeline消去集合を見るので整合する。
+export function hideStrokeShared(page, id) {
+  if (id == null) return;
+  getHiddenSet(page).add(id);
+  logEraseStrokes(page, [id]);
 }
 
 export function getPaths() { return paths; }

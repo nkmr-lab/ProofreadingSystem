@@ -13,6 +13,7 @@ export function updateButtons() {
     setHidden('speedToggle', true);
     setHidden('staticMode', true);
     setHidden('requestCurrent', true);
+    setHidden('webtoonToggle', true);   // 縦読みトグルは既定で隠す（チェックモードでのみ出す）
     if( appState.isCheckerMode == false ){
         setDashboardHidden(true);   // 閲覧時はダッシュボードを隠す
         setHidden('downloadPdf', false);   // PDFダウンロードは閲覧時に出す（共有された校正なのでDL可）
@@ -95,6 +96,7 @@ export function updateButtons() {
             setHidden('loginServerBtn', loggedIn || appState.isRecording);
             setHidden('drawing-mode', false);
             setHidden('undo', false);
+            setHidden('webtoonToggle', false);   // チェックモード（PDF読込・非viewOnly）で縦読みトグルを出す
 
             setHidden('prev-page', false);
             setHidden('next-page', false);

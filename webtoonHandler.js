@@ -1,0 +1,621 @@
+// webtoonHandler.js — スマホ用「縦読み（ウェブトゥーン）」モード
+// ============================================================================
+// ダブルカラムの原稿を、左列(上→下)→右列(上→下)の順に短冊画像へ切り出し、
+// 全ページを縦に積んで「単なるスクロール」でチェックできるようにする。
+//   - ぶち抜き(段抜き)の図は列境で切れる＝仕様として許容。
+//   - 描く/消す/戻すは通常ビューと同じ paths[page]（ページ座標＝getViewport scale:1空間）に保存
+//     するので、PCの通常ビューでそのまま時系列再生できる（データ形式が一致）。
+//   - 録音中はスクロールで「最前面ページ＋可視矩形」を logPage/logView に流し、再生側が追従する。
+//   - v1は「チェックして録る」専用ビュー。再生(音声同期)は従来の通常ビューのまま。
+//
+// 通常ビュー(pdfSVG / viewportHandler / inputHandler)には一切手を入れず、本ファイルに隔離する。
+// ============================================================================
+
+import { pdfDoc, paths } from './pdfHandler.js';
+import { appState } from './appState.js';
+import { generateSVGPath } from './htmlHandler.js';
+import { calculateMedianPressure } from './subModule.js';
+import {
+  DrawingMode,
+  getWidthFromPressure,
+  getHiddenSet,
+  hideStrokeShared,
+  redrawVisibleNow,
+} from './drawingHandler.js';
+import {
+  getFinalErasedSet,
+  logAddStroke,
+  logEraseStrokes,
+  logPage,
+  logView,
+  isRecordingTimeline,
+} from './timelineHandler.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// 画像の供給解像度（表示サイズ×この倍率で描いてCSS縮小＝文字くっきり）。
+const SUPERSAMPLE = 2;
+const MAX_CANVAS_PX = 3800;   // フルページ描画の長辺上限（メモリ保護）
+const VIEW_LOG_THROTTLE_MS = 90;
+
+// ---- モジュール状態 ----
+const state = {
+  active: false,
+  container: null,
+  fab: null,
+  strips: [],              // { el, img, ink, p, col, px0, py0, colW, colH, scale, rendered }
+  colCount: 2,             // 1 or 2
+  io: null,                // IntersectionObserver（短冊を近づいたら描画）
+  pageRenderPromises: new Map(), // p -> Promise（1ページを2列で1回だけ描く）
+  objectUrls: new Set(),
+  draw: null,              // 進行中のストローク
+  undoStack: [],           // webtoonで描いた {p,id} の履歴（戻す用）
+  lastLoggedPage: null,
+  lastViewLogAt: 0,
+  resizeTimer: null,
+  tmodeWired: false,
+};
+
+export function isWebtoonActive() { return state.active; }
+
+// ============================================================================
+// スタイル（本ファイルに同梱＝styles.css を汚さない）
+// ============================================================================
+function ensureStyle() {
+  if (document.getElementById('wt-style')) return;
+  const css = `
+  .wt-container{position:fixed; overflow-y:auto; overflow-x:hidden; background:#ececed;
+    -webkit-overflow-scrolling:touch; touch-action:pan-y; z-index:40; padding:8px 0 40vh;}
+  .wt-strip{position:relative; width:100%; margin:0 auto 8px; background:#fff;
+    box-shadow:0 1px 4px rgba(0,0,0,.18);}
+  .wt-strip .wt-ph{position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    color:#b8b8bd; font-size:13px;}
+  .wt-img{display:block; width:100%; height:100%; object-fit:fill; background:#fff;}
+  .wt-ink{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:hidden;}
+  .wt-fab{position:fixed; right:12px; bottom:14px; z-index:60; display:flex; gap:8px;}
+  .wt-fab button{appearance:none; border:none; border-radius:18px; height:36px; padding:0 14px;
+    font-size:14px; background:rgba(30,30,34,.82); color:#fff; box-shadow:0 2px 6px rgba(0,0,0,.3);}
+  .wt-fab button:active{transform:translateY(1px);}
+  `;
+  const el = document.createElement('style');
+  el.id = 'wt-style';
+  el.textContent = css;
+  document.head.appendChild(el);
+}
+
+// ============================================================================
+// 入室/退室
+// ============================================================================
+export function toggleWebtoon() {
+  if (state.active) exitWebtoon();
+  else enterWebtoon();
+}
+
+export function enterWebtoon() {
+  if (!pdfDoc) { alert('先にPDFを読み込んでください。'); return; }
+  if (state.active) return;
+  ensureStyle();
+
+  if (!state.container) {
+    const c = document.createElement('div');
+    c.className = 'wt-container';
+    c.id = 'webtoonContainer';
+    document.body.appendChild(c);
+    state.container = c;
+    attachPointerHandlers(c);
+    c.addEventListener('scroll', onScroll, { passive: true });
+  }
+  if (!state.io) {
+    state.io = new IntersectionObserver(onIntersect, {
+      root: state.container, rootMargin: '600px 0px', threshold: 0.01,
+    });
+  }
+
+  state.active = true;
+  positionContainer();
+  // 通常ビューを隠す（pdfSVG はそのまま＝状態保持）
+  const pc = document.getElementById('pdf-container');
+  if (pc) pc.style.display = 'none';
+  state.container.style.display = 'block';
+
+  buildFab();
+  syncTouchAction();
+  wireTouchModeButtons();
+  window.addEventListener('resize', onResize);
+
+  buildStrips();
+  updateToggleLabel();
+}
+
+export function exitWebtoon() {
+  if (!state.active) return;
+  state.active = false;
+
+  window.removeEventListener('resize', onResize);
+  clearStrips();
+  if (state.container) state.container.style.display = 'none';
+  if (state.fab) state.fab.style.display = 'none';
+
+  const pc = document.getElementById('pdf-container');
+  if (pc) pc.style.display = '';
+  // 縦読み中に増えた書き込みを通常ビューにも反映
+  try { redrawVisibleNow(); } catch {}
+  updateToggleLabel();
+}
+
+function updateToggleLabel() {
+  const b = document.getElementById('webtoonToggle');
+  if (!b) return;
+  b.innerText = state.active ? '📄 ページ' : '📜 縦読み';
+  b.classList.toggle('is-drawing', state.active);
+}
+
+// 通常ビューの描画域(pdf-container)に重ねて配置
+function positionContainer() {
+  const pc = document.getElementById('pdf-container');
+  const c = state.container;
+  if (!c) return;
+  const r = pc ? pc.getBoundingClientRect() : { left: 0, top: 96, width: window.innerWidth, height: window.innerHeight - 96 };
+  // pc が display:none だと rect が0になり得るので、その場合はツールバー下〜画面下で代替
+  if (!r.width || !r.height) {
+    const tb = document.querySelector('.toolbar');
+    const top = tb ? tb.getBoundingClientRect().bottom : 96;
+    c.style.left = '0px'; c.style.top = top + 'px';
+    c.style.width = window.innerWidth + 'px';
+    c.style.height = (window.innerHeight - top) + 'px';
+    return;
+  }
+  c.style.left = r.left + 'px';
+  c.style.top = r.top + 'px';
+  c.style.width = r.width + 'px';
+  c.style.height = r.height + 'px';
+}
+
+function onResize() {
+  if (!state.active) return;
+  clearTimeout(state.resizeTimer);
+  state.resizeTimer = setTimeout(() => {
+    positionContainer();
+    buildStrips();   // 幅が変わるので短冊を作り直す
+  }, 200);
+}
+
+// ============================================================================
+// 短冊の組み立て（まずプレースホルダを並べ、見えたら画像/インクを描く）
+// ============================================================================
+async function buildStrips() {
+  const c = state.container;
+  if (!c || !pdfDoc) return;
+  clearStrips();
+
+  const stripW = c.clientWidth || window.innerWidth;
+  const n = pdfDoc.numPages;
+
+  for (let p = 1; p <= n; p++) {
+    let page;
+    try { page = await pdfDoc.getPage(p); } catch { continue; }
+    if (!state.active) return;   // 途中で退室したら中断
+    const vp = page.getViewport({ scale: 1 });
+    const PW = vp.width, PH = vp.height;
+
+    const ranges = (state.colCount === 2)
+      ? [[0, PW / 2], [PW / 2, PW]]
+      : [[0, PW]];
+
+    for (const [a, b] of ranges) {
+      const colW = b - a, colH = PH;
+      const scale = stripW / colW;
+      const stripH = colH * scale;
+
+      const el = document.createElement('div');
+      el.className = 'wt-strip';
+      el.style.height = stripH + 'px';
+
+      const ph = document.createElement('div');
+      ph.className = 'wt-ph';
+      ph.textContent = `p.${p}`;
+      el.appendChild(ph);
+
+      const img = document.createElement('img');
+      img.className = 'wt-img';
+      img.alt = '';
+      img.style.display = 'none';
+      el.appendChild(img);
+
+      const ink = document.createElementNS(SVG_NS, 'svg');
+      ink.setAttribute('class', 'wt-ink');
+      ink.setAttribute('viewBox', `${a} 0 ${colW} ${colH}`);
+      ink.setAttribute('preserveAspectRatio', 'none');
+      el.appendChild(ink);
+
+      const strip = { el, img, ink, ph, p, col: (a === 0 ? 0 : 1), px0: a, py0: 0, colW, colH, scale, rendered: false };
+      el.__wt = strip;
+      c.appendChild(el);
+      state.strips.push(strip);
+      state.io.observe(el);
+    }
+  }
+}
+
+function clearStrips() {
+  if (state.io) { try { state.io.disconnect(); } catch {} }
+  for (const u of state.objectUrls) { try { URL.revokeObjectURL(u); } catch {} }
+  state.objectUrls.clear();
+  state.pageRenderPromises.clear();
+  if (state.container) state.container.innerHTML = '';
+  state.strips = [];
+  // IO は再利用するが observe はクリア済なので作り直す
+  if (state.active && state.container) {
+    state.io = new IntersectionObserver(onIntersect, {
+      root: state.container, rootMargin: '600px 0px', threshold: 0.01,
+    });
+  }
+}
+
+function onIntersect(entries) {
+  for (const en of entries) {
+    if (!en.isIntersecting) continue;
+    const strip = en.target.__wt;
+    if (!strip || strip.rendered) continue;
+    strip.rendered = true;
+    ensurePageImage(strip.p);
+    renderStripInk(strip);
+  }
+}
+
+// 1ページを1回だけ描画し、その2列ぶんの短冊画像を埋める
+function ensurePageImage(p) {
+  if (state.pageRenderPromises.has(p)) return state.pageRenderPromises.get(p);
+  const prom = (async () => {
+    const page = await pdfDoc.getPage(p);
+    const base = page.getViewport({ scale: 1 });
+    const PW = base.width;
+    const stripW = state.container.clientWidth || window.innerWidth;
+    const colW = (state.colCount === 2) ? PW / 2 : PW;
+
+    let renderScale = (stripW / colW) * SUPERSAMPLE;
+    let vp = page.getViewport({ scale: renderScale });
+    const longSide = Math.max(vp.width, vp.height);
+    if (longSide > MAX_CANVAS_PX) {
+      renderScale *= MAX_CANVAS_PX / longSide;
+      vp = page.getViewport({ scale: renderScale });
+    }
+
+    const full = document.createElement('canvas');
+    full.width = Math.ceil(vp.width);
+    full.height = Math.ceil(vp.height);
+    const ctx = full.getContext('2d');
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    if (!state.active) return;
+
+    // このページの各短冊へ切り出し
+    for (const strip of state.strips) {
+      if (strip.p !== p) continue;
+      const sx = Math.round(strip.px0 * renderScale);
+      const sw = Math.round(strip.colW * renderScale);
+      const sh = full.height;
+      const cnv = document.createElement('canvas');
+      cnv.width = sw; cnv.height = sh;
+      cnv.getContext('2d').drawImage(full, sx, 0, sw, sh, 0, 0, sw, sh);
+      // eslint-disable-next-line no-loop-func
+      const blob = await new Promise((res) => cnv.toBlob(res, 'image/png'));
+      if (!blob || !state.active) continue;
+      const url = URL.createObjectURL(blob);
+      state.objectUrls.add(url);
+      strip.img.onload = () => { strip.img.style.display = 'block'; if (strip.ph) strip.ph.style.display = 'none'; };
+      strip.img.src = url;
+    }
+  })().catch((e) => { console.warn('webtoon render failed p=' + p, e); })
+     .finally(() => { /* promise は残してもよい（再描画防止） */ });
+  state.pageRenderPromises.set(p, prom);
+  return prom;
+}
+
+// ============================================================================
+// 確定ストロークの描画（短冊ごと・通常ビューと同じ hidden/消去集合を尊重）
+// ============================================================================
+function visibleStrokesForColumn(strip) {
+  const all = paths?.[strip.p] || [];
+  if (!Array.isArray(all) || all.length === 0) return [];
+  const hidden = getHiddenSet(strip.p);
+  const erasedTl = getFinalErasedSet(strip.p);
+  const x0 = strip.px0, x1 = strip.px0 + strip.colW;
+  const out = [];
+  for (const s of all) {
+    if (!s || !s.id) continue;
+    if (hidden.has(s.id) || erasedTl.has(s.id)) continue;
+    const pts = s.points;
+    if (!Array.isArray(pts) || pts.length < 2) continue;
+    // この列に1点でも入っているストロークだけ描く（他列専有は skip）
+    let hit = false;
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i].x;
+      if (px >= x0 && px <= x1) { hit = true; break; }
+    }
+    if (hit) out.push(s);
+  }
+  return out;
+}
+
+function renderStripInk(strip) {
+  // 既存の確定パスだけ消す（進行中の live パスは __live クラスで残す）
+  const kids = Array.from(strip.ink.childNodes);
+  for (const k of kids) {
+    if (k.classList && k.classList.contains('wt-live')) continue;
+    strip.ink.removeChild(k);
+  }
+  const strokes = visibleStrokesForColumn(strip);
+  for (const s of strokes) {
+    const d = generateSVGPath(s.points, 1);   // ページ座標そのまま（viewBox空間）
+    const median = calculateMedianPressure(s.points);
+    const width = getWidthFromPressure(median, strip.scale);
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', `rgba(255,0,0,${0.8 + median * 0.2})`);
+    path.setAttribute('stroke-width', width);
+    path.setAttribute('vector-effect', 'non-scaling-stroke');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    strip.ink.appendChild(path);
+  }
+}
+
+function rerenderPageInk(p) {
+  for (const strip of state.strips) if (strip.p === p) renderStripInk(strip);
+}
+
+// ============================================================================
+// 入力（描く/消す）— 指は touchMode に従う。ペン/マウスは常に描く。縦スクロールはネイティブ。
+// ============================================================================
+function shouldDraw(e) {
+  if (appState.isPaused) return false;
+  if (e.pointerType === 'pen')   return !!appState.inputMode.pen;
+  if (e.pointerType === 'mouse') return !!appState.inputMode.mouse;
+  if (e.pointerType === 'touch') {
+    if (!appState.inputMode.touch) return false;
+    if (appState.penOnly) return false;             // ペン優先：指は描かない（スクロールはする）
+    if (performance.now() < (appState.penActiveUntil || 0)) return false; // palm rejection
+    return appState.touchMode === 'draw';           // ✍️手書きのときだけ指で描く
+  }
+  return false;
+}
+
+// 指で描くモードのときだけ縦スクロールを止める（それ以外は pan-y でスクロール優先）
+function syncTouchAction() {
+  if (!state.container) return;
+  const touchDraw = (appState.touchMode === 'draw') && !appState.penOnly;
+  state.container.style.touchAction = touchDraw ? 'none' : 'pan-y';
+}
+
+function wireTouchModeButtons() {
+  if (state.tmodeWired) { syncTouchAction(); return; }
+  ['touchModeDraw', 'touchModeAuto', 'touchModeMove', 'penOnly'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('click', () => setTimeout(syncTouchAction, 0));
+  });
+  state.tmodeWired = true;
+}
+
+function stripFromPoint(clientX, clientY) {
+  const el = document.elementFromPoint(clientX, clientY);
+  const w = el && el.closest ? el.closest('.wt-strip') : null;
+  return w ? w.__wt : null;
+}
+
+function pageCoord(strip, clientX, clientY) {
+  const r = strip.el.getBoundingClientRect();
+  let fx = (clientX - r.left) / Math.max(1, r.width);
+  let fy = (clientY - r.top) / Math.max(1, r.height);
+  return { x: strip.px0 + fx * strip.colW, y: strip.py0 + fy * strip.colH };
+}
+
+function attachPointerHandlers(c) {
+  c.addEventListener('pointerdown', onDown, { passive: false });
+  c.addEventListener('pointermove', onMove, { passive: false });
+  c.addEventListener('pointerup', onUp, { passive: false });
+  c.addEventListener('pointercancel', onUp, { passive: false });
+}
+
+function onDown(e) {
+  if (!state.active) return;
+  if (e.pointerType === 'pen') appState.penActiveUntil = performance.now() + 800;
+  if (!shouldDraw(e)) return;   // スクロールに任せる
+
+  const strip = stripFromPoint(e.clientX, e.clientY);
+  if (!strip) return;
+
+  e.preventDefault();
+  try { state.container.setPointerCapture(e.pointerId); } catch {}
+
+  const erasing = (appState.drawingMode === DrawingMode.ERASING);
+  const pt = pageCoord(strip, e.clientX, e.clientY);
+  const live = document.createElementNS(SVG_NS, 'path');
+  live.setAttribute('class', 'wt-live');
+  live.setAttribute('fill', 'none');
+  live.setAttribute('vector-effect', 'non-scaling-stroke');
+  live.setAttribute('stroke-linecap', 'round');
+  live.setAttribute('stroke-linejoin', 'round');
+  live.setAttribute('stroke', erasing ? 'rgba(100,100,200,0.9)' : 'rgba(255,0,0,1)');
+  live.setAttribute('stroke-width', erasing ? 10 : 2);
+  strip.ink.appendChild(live);
+
+  const pressure = (e.pointerType === 'touch') ? (e.pressure || 0.5) : (e.pressure || 0.5);
+  state.draw = {
+    pointerId: e.pointerId, strip, erasing, live,
+    points: [{ x: pt.x, y: pt.y, pressure, ts: Date.now() }],
+    pSum: pressure, pCount: 1,
+  };
+  updateLive();
+}
+
+function onMove(e) {
+  const d = state.draw;
+  if (!d || e.pointerId !== d.pointerId) return;
+  e.preventDefault();
+  const push = (ev) => {
+    const pt = pageCoord(d.strip, ev.clientX, ev.clientY);
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+    const pressure = ev.pressure || 0.5;
+    d.points.push({ x: pt.x, y: pt.y, pressure, ts: Date.now() });
+    d.pSum += pressure; d.pCount++;
+  };
+  const coalesced = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : null;
+  if (coalesced && coalesced.length > 1) coalesced.forEach(push);
+  else push(e);
+  updateLive();
+}
+
+function updateLive() {
+  const d = state.draw;
+  if (!d) return;
+  const dStr = generateSVGPath(d.points.length === 1 ? [d.points[0], d.points[0]] : d.points, 1);
+  d.live.setAttribute('d', dStr);
+  if (!d.erasing) {
+    const meanP = d.pSum / Math.max(1, d.pCount);
+    d.live.setAttribute('stroke-width', getWidthFromPressure(meanP, d.strip.scale));
+  }
+}
+
+function onUp(e) {
+  const d = state.draw;
+  if (!d || e.pointerId !== d.pointerId) return;
+  e.preventDefault();
+  try { state.container.releasePointerCapture(e.pointerId); } catch {}
+  state.draw = null;
+
+  const p = d.strip.p;
+  // live を消す（確定分は再描画で出す）
+  if (d.live.parentNode) d.live.parentNode.removeChild(d.live);
+
+  if (d.erasing) {
+    const ids = eraseHit(p, d.points, d.strip.scale);
+    if (ids.length) { for (const id of ids) hideStrokeShared(p, id); rerenderPageInk(p); }
+    return;
+  }
+
+  if (d.points.length === 1) d.points.push({ ...d.points[0], ts: Date.now() });
+  if (d.points.length >= 2) {
+    const id = (crypto && crypto.randomUUID) ? crypto.randomUUID()
+      : 's-' + Math.random().toString(16).slice(2) + '-' + Date.now().toString(16);
+    if (!paths[p]) paths[p] = [];
+    paths[p].push({ type: 'path', id, points: d.points });
+    logAddStroke(p, id);
+    state.undoStack.push({ p, id });
+    renderStripInk(d.strip);
+  }
+}
+
+// 消しゴム：消し軌跡(ページ座標)から半径内のストロークを拾う
+function eraseHit(p, eraserPts, scale) {
+  const all = paths?.[p] || [];
+  if (!Array.isArray(all) || all.length === 0) return [];
+  const hidden = getHiddenSet(p);
+  const rPage = 12 / Math.max(0.001, scale);  // 画面12px→ページ座標
+  const r2 = rPage * rPage;
+  const ep = [];
+  for (let i = 0; i < eraserPts.length; i += 2) ep.push(eraserPts[i]);
+  ep.push(eraserPts[eraserPts.length - 1]);
+
+  const out = [];
+  for (const s of all) {
+    if (!s || !s.id || hidden.has(s.id)) continue;
+    const pts = s.points;
+    if (!Array.isArray(pts)) continue;
+    let hit = false;
+    for (let i = 0; i < pts.length && !hit; i += 2) {
+      const sp = pts[i];
+      for (const e of ep) {
+        const dx = sp.x - e.x, dy = sp.y - e.y;
+        if (dx * dx + dy * dy <= r2) { hit = true; break; }
+      }
+    }
+    if (hit) out.push(s.id);
+  }
+  return out;
+}
+
+// ツールバーの「戻す」から呼ぶ（縦読み中はこちらを使う）
+export function webtoonUndo() {
+  for (let i = state.undoStack.length - 1; i >= 0; i--) {
+    const { p, id } = state.undoStack[i];
+    if (getHiddenSet(p).has(id)) continue;   // 既に消えている分は飛ばす
+    hideStrokeShared(p, id);
+    state.undoStack.splice(i, 1);
+    rerenderPageInk(p);
+    return;
+  }
+}
+
+// ============================================================================
+// スクロール → 録音タイムライン（最前面ページ＋可視矩形）
+// ============================================================================
+function onScroll() {
+  if (!state.active) return;
+  // 最前面（ビューポート中央に最も近い）短冊を探す
+  const c = state.container;
+  const cr = c.getBoundingClientRect();
+  const midY = cr.top + cr.height / 2;
+  let best = null, bestDist = Infinity;
+  for (const strip of state.strips) {
+    const r = strip.el.getBoundingClientRect();
+    if (r.bottom < cr.top || r.top > cr.bottom) continue;  // 画面外
+    const sc = r.top + r.height / 2;
+    const dist = Math.abs(sc - midY);
+    if (dist < bestDist) { bestDist = dist; best = { strip, r }; }
+  }
+  if (!best) return;
+  const strip = best.strip;
+  appState.currentPageNum = strip.p;
+
+  if (!isRecordingTimeline()) return;
+  const now = performance.now();
+  if (now - state.lastViewLogAt < VIEW_LOG_THROTTLE_MS) return;
+  state.lastViewLogAt = now;
+
+  if (state.lastLoggedPage !== strip.p) {
+    logPage(strip.p);
+    state.lastLoggedPage = strip.p;
+  }
+  // この列の可視矩形をページ正規化(0〜1)で
+  const pageW = strip.colW * state.colCount;   // 元ページ幅（2列なら colW×2）
+  const pageH = strip.colH;
+  const r = best.r;
+  const visTopFrac = Math.min(1, Math.max(0, (cr.top - r.top) / r.height));
+  const visBotFrac = Math.min(1, Math.max(0, (cr.bottom - r.top) / r.height));
+  const nx = strip.px0 / pageW;
+  const nw = strip.colW / pageW;
+  const ny = (strip.py0 + visTopFrac * strip.colH) / pageH;
+  const nh = Math.max(0.02, (visBotFrac - visTopFrac) * strip.colH / pageH);
+  logView(strip.p, { nx, ny, nw, nh });
+}
+
+// ============================================================================
+// 列数トグル（1列/2列）
+// ============================================================================
+function buildFab() {
+  if (state.fab) { state.fab.style.display = 'flex'; updateFabLabel(); return; }
+  const fab = document.createElement('div');
+  fab.className = 'wt-fab';
+  const cols = document.createElement('button');
+  cols.id = 'wtColsBtn';
+  cols.addEventListener('click', () => {
+    state.colCount = (state.colCount === 2) ? 1 : 2;
+    updateFabLabel();
+    buildStrips();
+  });
+  fab.appendChild(cols);
+  document.body.appendChild(fab);
+  state.fab = fab;
+  updateFabLabel();
+}
+function updateFabLabel() {
+  const b = document.getElementById('wtColsBtn');
+  if (b) b.textContent = (state.colCount === 2) ? '2列 ⇄ 1列' : '1列 ⇄ 2列';
+}
+
+// main.js から1回だけ配線
+export function initWebtoon() {
+  const btn = document.getElementById('webtoonToggle');
+  if (btn) btn.addEventListener('click', toggleWebtoon);
+  updateToggleLabel();
+}
