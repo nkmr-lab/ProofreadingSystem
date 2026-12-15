@@ -28,7 +28,6 @@ import {
   logAddStroke,
   logEraseStrokes,
   logPage,
-  logView,
   isRecordingTimeline,
 } from './timelineHandler.js';
 
@@ -37,7 +36,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 // 画像の供給解像度（表示サイズ×この倍率で描いてCSS縮小＝文字くっきり）。
 const SUPERSAMPLE = 2;
 const MAX_CANVAS_PX = 3800;   // フルページ描画の長辺上限（メモリ保護）
-const VIEW_LOG_THROTTLE_MS = 90;
+const SCROLL_THROTTLE_MS = 60;   // スクロール処理（最前面ページ判定）の間引き
 
 // ---- モジュール状態 ----
 const state = {
@@ -557,6 +556,10 @@ export function webtoonUndo() {
 // ============================================================================
 function onScroll() {
   if (!state.active) return;
+  const now = performance.now();
+  if (now - state.lastViewLogAt < SCROLL_THROTTLE_MS) return;
+  state.lastViewLogAt = now;
+
   // 最前面（ビューポート中央に最も近い）短冊を探す
   const c = state.container;
   const cr = c.getBoundingClientRect();
@@ -567,32 +570,19 @@ function onScroll() {
     if (r.bottom < cr.top || r.top > cr.bottom) continue;  // 画面外
     const sc = r.top + r.height / 2;
     const dist = Math.abs(sc - midY);
-    if (dist < bestDist) { bestDist = dist; best = { strip, r }; }
+    if (dist < bestDist) { bestDist = dist; best = strip; }
   }
   if (!best) return;
-  const strip = best.strip;
-  appState.currentPageNum = strip.p;
+  appState.currentPageNum = best.p;
 
-  if (!isRecordingTimeline()) return;
-  const now = performance.now();
-  if (now - state.lastViewLogAt < VIEW_LOG_THROTTLE_MS) return;
-  state.lastViewLogAt = now;
-
-  if (state.lastLoggedPage !== strip.p) {
-    logPage(strip.p);
-    state.lastLoggedPage = strip.p;
+  // ★縦読みでは view(ズーム追従)イベントを記録しない。
+  //   スクロールの連続した可視矩形を記録すると、再生側の通常ビューがカラム矩形へ
+  //   ズーム・スナップを連打して「ブルブル震える」ため。ページ切替と手書きの時系列だけ残し、
+  //   再生は全体表示のまま滑らかに進める。
+  if (isRecordingTimeline() && state.lastLoggedPage !== best.p) {
+    logPage(best.p);
+    state.lastLoggedPage = best.p;
   }
-  // この列の可視矩形をページ正規化(0〜1)で
-  const pageW = strip.colW * state.colCount;   // 元ページ幅（2列なら colW×2）
-  const pageH = strip.colH;
-  const r = best.r;
-  const visTopFrac = Math.min(1, Math.max(0, (cr.top - r.top) / r.height));
-  const visBotFrac = Math.min(1, Math.max(0, (cr.bottom - r.top) / r.height));
-  const nx = strip.px0 / pageW;
-  const nw = strip.colW / pageW;
-  const ny = (strip.py0 + visTopFrac * strip.colH) / pageH;
-  const nh = Math.max(0.02, (visBotFrac - visTopFrac) * strip.colH / pageH);
-  logView(strip.p, { nx, ny, nw, nh });
 }
 
 // ============================================================================
