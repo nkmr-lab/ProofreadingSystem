@@ -79,9 +79,9 @@ $logoutUrl = nkmrauth_logout_url();
 
 <!-- スマホ限定：1本指の用途を切替（PC/iPadでは非表示） -->
 <div id="touchModeBox">
-<button class="tmode" id="touchModeDraw">✍️手書き</button>
-<button class="tmode" id="touchModeAuto">✨おまかせ</button>
-<button class="tmode" id="touchModeMove">✋移動</button>
+<button class="tmode" id="touchModeDraw">✍️<span class="tlabel">手書き</span></button>
+<button class="tmode" id="touchModeAuto">✨<span class="tlabel">おまかせ</span></button>
+<button class="tmode" id="touchModeMove">✋<span class="tlabel">移動</span></button>
 </div>
 
 <button id="recordLocal" class="btn btn--success" disabled>● ローカル録音</button>

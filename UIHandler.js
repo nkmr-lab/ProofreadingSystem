@@ -172,6 +172,13 @@ export function updateButtons() {
         setHidden('prev-page', true);
         setHidden('next-page', true);
     }
+
+    // スマホのチェック中はツールバーを畳み、録音ボタンが折り返しで隠れないように二次ボタンを隠す。
+    // （依頼・PDFダウンロードはホーム等からでき、チェック中は不要）
+    if (appState.isCheckerMode && pdfDoc && document.body.classList.contains('is-phone')) {
+        setHidden('requestCurrent', true);
+        setHidden('downloadPdf', true);
+    }
 }
 
 // 再生速度ボタンの初期化。updateButtons から何度も呼ばれるので、

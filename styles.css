@@ -586,4 +586,7 @@ body.is-phone #inputModeBox{ display:none !important; }
   .btn--login, .user-badge{ margin-left:0; }
   #description{ margin:24px 14px; padding:22px; }
   #description h2{ font-size:20px; }
+  /* スマホのチェック時はツールバーを畳む：入力切替は絵文字だけ（文字を隠して幅を節約）。 */
+  .tmode .tlabel{ display:none; }
+  .tmode{ padding:0 10px; }
 }
