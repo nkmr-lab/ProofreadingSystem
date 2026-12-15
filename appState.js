@@ -25,6 +25,7 @@ export const appState = {
     pdfUrl: null,       // 閲覧中PDFのダウンロード用URL（ビューアはFileを持たないのでURLで配る）
     staticMode: false,  // 静的モード（校正の全書き込みをページ単位で表示・サムネ一覧）
     webtoonActive: false,  // スマホ縦読み（ウェブトゥーン）表示中。ツールバーの出し分けに使う（＜前/次＞を隠す等）
+    hasWebtoon: false,     // 閲覧中の校正が縦読みで録られた（focusイベントあり）＝縦読み再生トグルを出す
     hasCleanAudio: false,  // クリーン音声(.clean.m4a)が生成済みか（切替トグルの表示判定）
 
     mrKey: null,        // LabPay作業中タスク(review_id_reviewer_row_id)としてレビュー中なら、保存後 inreview_done で消す

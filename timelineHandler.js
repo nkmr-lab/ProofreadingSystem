@@ -106,7 +106,7 @@ export function logFocus(pageNum, v) {
 }
 
 // timeMs 時点で最後に記録された focus（{page,v}）。無ければ null。
-function computeFocusAt(timeMs) {
+export function computeFocusAt(timeMs) {
   let f = null;
   if (!events) return null;
   for (const ev of events) {
@@ -329,6 +329,11 @@ export async function applyAtTimeMs(timeMs) {
     suppressLogging = false;
     lastApplied = { page, visibleHash, partialLen, viewKey };
   }
+}
+
+// 縦読み再生用：timeMs 時点で見えるべきストローク配列（完了＋書き途中の部分）を返す。
+export function strokesForTime(page, timeMs) {
+  return buildStrokesForTime(page, timeMs).strokes;
 }
 
 export function attachAudioSync(audioEl, fps = 15) {

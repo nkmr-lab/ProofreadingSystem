@@ -22,6 +22,7 @@ import {
   getHiddenSet,
   hideStrokeShared,
   redrawVisibleNow,
+  setFocusBox,
 } from './drawingHandler.js';
 import {
   getFinalErasedSet,
@@ -30,6 +31,10 @@ import {
   logPage,
   logFocus,
   isRecordingTimeline,
+  computeFocusAt,
+  strokesForTime,
+  attachAudioSync,
+  detachAudioSync,
 } from './timelineHandler.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -42,6 +47,7 @@ const SCROLL_THROTTLE_MS = 60;   // スクロール処理（最前面ページ�
 // ---- モジュール状態 ----
 const state = {
   active: false,
+  mode: 'check',           // 'check'=チェックして録る / 'play'=閲覧(視線追従オートスクロール再生)
   container: null,
   fab: null,
   strips: [],              // { el, img, ink, p, col, px0, py0, colW, colH, scale, rendered }
@@ -55,6 +61,7 @@ const state = {
   lastViewLogAt: 0,
   lastFocus: null,
   lastFocusLogAt: 0,
+  lastPlayTimeMs: 0,
   resizeTimer: null,
   tmodeWired: false,
 };
@@ -115,6 +122,7 @@ export function enterWebtoon() {
   }
 
   state.active = true;
+  state.mode = appState.isCheckerMode ? 'check' : 'play';
   appState.webtoonActive = true;
   state.lastLoggedPage = null;   // 記録の重複抑制をリセット
   state.lastFocus = null;
@@ -132,6 +140,13 @@ export function enterWebtoon() {
   window.addEventListener('resize', onResize);
 
   buildStrips();
+
+  // 閲覧(再生)モード：通常ビューの音声同期を外し、縦読みの視線追従再生に切替える。
+  if (state.mode === 'play') {
+    try { setFocusBox(null); } catch {}   // 通常ビューの赤枠が残らないよう消す
+    const audio = document.getElementById('audioPlayer');
+    if (audio) { detachAudioSync(audio); attachWebtoonPlayback(audio); }
+  }
   updateToggleLabel();
 }
 
@@ -141,6 +156,13 @@ export function exitWebtoon() {
   appState.webtoonActive = false;
 
   window.removeEventListener('resize', onResize);
+
+  // 閲覧(再生)モードを抜けるときは、縦読み再生を外して通常ビューの音声同期へ戻す。
+  if (state.mode === 'play') {
+    const audio = document.getElementById('audioPlayer');
+    if (audio) { detachWebtoonPlayback(audio); attachAudioSync(audio); }
+  }
+
   clearStrips();
   if (state.container) state.container.style.display = 'none';
   if (state.fab) state.fab.style.display = 'none';
@@ -270,7 +292,9 @@ function onIntersect(entries) {
     if (!strip || strip.rendered) continue;
     strip.rendered = true;
     ensurePageImage(strip.p);
-    renderStripInk(strip);
+    // チェック＝確定書き込み全部 / 再生＝その時点までの書き込み
+    if (state.mode === 'play') renderStripInkAtTime(strip, state.lastPlayTimeMs || 0);
+    else renderStripInk(strip);
   }
 }
 
@@ -348,15 +372,25 @@ function visibleStrokesForColumn(strip) {
   return out;
 }
 
-function renderStripInk(strip) {
-  // 既存の確定パスだけ消す（進行中の live パスは __live クラスで残す）
+// この列に1点でも入っているか
+function inColumn(strip, stroke) {
+  const pts = stroke && stroke.points;
+  if (!Array.isArray(pts)) return false;
+  const x0 = strip.px0, x1 = strip.px0 + strip.colW;
+  for (let i = 0; i < pts.length; i++) { const px = pts[i].x; if (px >= x0 && px <= x1) return true; }
+  return false;
+}
+
+// 短冊に strokes を描き直す（確定パスだけ入れ替え・進行中liveは残す）。列外は描かない。
+function paintStrip(strip, strokes) {
   const kids = Array.from(strip.ink.childNodes);
   for (const k of kids) {
     if (k.classList && k.classList.contains('wt-live')) continue;
     strip.ink.removeChild(k);
   }
-  const strokes = visibleStrokesForColumn(strip);
   for (const s of strokes) {
+    if (!s || !Array.isArray(s.points) || s.points.length < 2) continue;
+    if (!inColumn(strip, s)) continue;
     const d = generateSVGPath(s.points, 1);   // ページ座標そのまま（viewBox空間）
     const median = calculateMedianPressure(s.points);
     const width = getWidthFromPressure(median, strip.scale);
@@ -372,6 +406,20 @@ function renderStripInk(strip) {
   }
 }
 
+// チェック用：確定した全書き込み（hidden/消去を除外）を描く
+function renderStripInk(strip) {
+  paintStrip(strip, visibleStrokesForColumn(strip));
+}
+
+// 再生用：timeMs までに書かれたぶんだけ描く（書き途中は部分表示）。変化が無ければ再描画しない。
+function renderStripInkAtTime(strip, timeMs) {
+  const strokes = strokesForTime(strip.p, timeMs);
+  const sig = strip.p + '|' + strokes.map(s => (s.id || '') + '.' + (s.points ? s.points.length : 0)).join(',');
+  if (strip.__inkSig === sig) return;
+  strip.__inkSig = sig;
+  paintStrip(strip, strokes);
+}
+
 function rerenderPageInk(p) {
   for (const strip of state.strips) if (strip.p === p) renderStripInk(strip);
 }
@@ -380,6 +428,7 @@ function rerenderPageInk(p) {
 // 入力（描く/消す）— 指は touchMode に従う。ペン/マウスは常に描く。縦スクロールはネイティブ。
 // ============================================================================
 function shouldDraw(e) {
+  if (state.mode !== 'check') return false;   // 再生(閲覧)モードは読み取り専用＝描かない
   if (appState.isPaused) return false;
   if (e.pointerType === 'pen')   return !!appState.inputMode.pen;
   if (e.pointerType === 'mouse') return !!appState.inputMode.mouse;
@@ -609,6 +658,69 @@ function onScroll() {
     logFocus(best.p, v);
     state.lastFocus = { p: best.p, ny: v.ny, nw: v.nw };
     state.lastFocusLogAt = now;
+  }
+}
+
+// ============================================================================
+// 閲覧(再生)：音声に合わせて視線追従オートスクロール＋手書き時系列表示
+// ============================================================================
+let playTimer = null;
+
+function attachWebtoonPlayback(audioEl) {
+  detachWebtoonPlayback(audioEl);
+  const start = () => {
+    clearInterval(playTimer);
+    playTimer = setInterval(() => {
+      if (!audioEl.paused && !audioEl.ended) applyPlaybackAtTime((audioEl.currentTime || 0) * 1000, false);
+    }, 66);   // 約15fps
+  };
+  const stop = () => { clearInterval(playTimer); playTimer = null; };
+  const seek = () => applyPlaybackAtTime((audioEl.currentTime || 0) * 1000, true);   // シークは即寄せ
+  audioEl.__wtHandlers = { start, stop, seek };
+  audioEl.addEventListener('play', start);
+  audioEl.addEventListener('pause', stop);
+  audioEl.addEventListener('ended', stop);
+  audioEl.addEventListener('seeking', seek);
+  applyPlaybackAtTime((audioEl.currentTime || 0) * 1000, true);   // 初期反映（再生前でも現在位置へ）
+  if (!audioEl.paused && !audioEl.ended) start();
+}
+
+function detachWebtoonPlayback(audioEl) {
+  clearInterval(playTimer); playTimer = null;
+  const h = audioEl && audioEl.__wtHandlers;
+  if (!h) return;
+  audioEl.removeEventListener('play', h.start);
+  audioEl.removeEventListener('pause', h.stop);
+  audioEl.removeEventListener('ended', h.stop);
+  audioEl.removeEventListener('seeking', h.seek);
+  delete audioEl.__wtHandlers;
+}
+
+function applyPlaybackAtTime(timeMs, snap) {
+  if (!state.active || state.mode !== 'play' || !state.container || state.strips.length === 0) return;
+  state.lastPlayTimeMs = timeMs;
+
+  // 1) 視線追従オートスクロール：focus の列＋縦帯の中心を画面中央へ寄せる
+  const f = computeFocusAt(timeMs);
+  if (f && f.v) {
+    const col = (f.v.nx >= 0.25) ? 1 : 0;     // nx≈0.5→右列 / ≈0→左列
+    const strip = state.strips.find(s => s.p === f.page && s.col === col)
+               || state.strips.find(s => s.p === f.page);
+    if (strip && strip.el.offsetHeight) {
+      const bandCenter = f.v.ny + f.v.nh / 2;
+      const target = strip.el.offsetTop + bandCenter * strip.el.offsetHeight - state.container.clientHeight / 2;
+      const cur = state.container.scrollTop;
+      const next = snap ? target : (cur + (target - cur) * 0.3);   // 再生中はイージング、シーク/初期は即
+      state.container.scrollTop = Math.max(0, next);
+    }
+  }
+
+  // 2) 画面近辺の短冊に、timeMs までの手書きを時系列表示
+  const cr = state.container.getBoundingClientRect();
+  for (const strip of state.strips) {
+    const r = strip.el.getBoundingClientRect();
+    if (r.bottom < cr.top - 200 || r.top > cr.bottom + 200) continue;
+    renderStripInkAtTime(strip, timeMs);
   }
 }
 

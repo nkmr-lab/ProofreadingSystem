@@ -1,6 +1,6 @@
 // storageHandler.js
 import { updateButtons } from './UIHandler.js';
-import { buildTimelinePayload, loadTimelinePayload, attachAudioSync, applyAtTimeMs } from './timelineHandler.js';
+import { buildTimelinePayload, loadTimelinePayload, attachAudioSync, applyAtTimeMs, hasFocusEvents } from './timelineHandler.js';
 import { getUploadedPDFFile, setUploadedPDFFile, loadPDF, loadAnnotations } from './pdfHandler.js';
 import { setAudioSourceOrFallback, setupCleanAudioToggle } from './audioHandler.js';
 import { loadSilenceProfile, attachSilenceSkip } from './silenceHandler.js';
@@ -51,6 +51,7 @@ export async function loadDataFromServer(_uuid){
           console.warn('Failed to parse annotations JSON for events:', e);
           loadTimelinePayload({ events: [] });
       }
+      appState.hasWebtoon = hasFocusEvents();   // 縦読みで録られた校正なら縦読み再生を出せる
 
       const audioEl = document.getElementById('audioPlayer');
       if (audioEl && data.audio) {

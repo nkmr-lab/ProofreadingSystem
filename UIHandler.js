@@ -54,6 +54,7 @@ export function updateButtons() {
             setHidden('skipSilence', false);
             setHidden('cleanAudioToggle', !appState.hasCleanAudio);   // クリーン版が有るときだけ出す
             setHidden('shareReview', !appState.isOwner);   // 共有は作成者のみ
+            setHidden('webtoonToggle', !appState.hasWebtoon);   // 縦読みで録られた校正なら縦読み再生トグルを出す
             setHidden('prev-page', true);
             setHidden('next-page', true);
             setDisabled('prev-page', true);
