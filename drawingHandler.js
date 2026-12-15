@@ -388,6 +388,30 @@ function createPathElement(stroke, _scale) {
   return pathElement;
 }
 
+// ===== 視線枠（縦読み録音の「見ていた場所」をページ再生に赤枠で重ねる）=====
+// pdfSVG の画面上の矩形(getBoundingClientRect=拡大/移動も反映)に対して、ページ正規化矩形
+// {nx,ny,nw,nh} を画面座標に写し、固定配置の赤枠DIVを置く。CSSトランジションで滑らかに移動。
+let focusBoxEl = null;
+export function setFocusBox(v) {
+  if (!v) { if (focusBoxEl) focusBoxEl.style.display = 'none'; return; }
+  if (!pdfSVG) return;
+  if (!focusBoxEl) {
+    focusBoxEl = document.createElement('div');
+    focusBoxEl.id = 'wtFocusBox';
+    focusBoxEl.style.cssText = 'position:fixed;pointer-events:none;z-index:30;box-sizing:border-box;'
+      + 'border:2px solid rgba(230,0,0,.85);background:rgba(255,40,40,.07);border-radius:3px;'
+      + 'transition:left .16s linear,top .16s linear,width .16s linear,height .16s linear;display:none;';
+    document.body.appendChild(focusBoxEl);
+  }
+  const r = pdfSVG.getBoundingClientRect();
+  if (!r.width || !r.height) { focusBoxEl.style.display = 'none'; return; }
+  focusBoxEl.style.left = (r.left + v.nx * r.width) + 'px';
+  focusBoxEl.style.top = (r.top + v.ny * r.height) + 'px';
+  focusBoxEl.style.width = (v.nw * r.width) + 'px';
+  focusBoxEl.style.height = (v.nh * r.height) + 'px';
+  focusBoxEl.style.display = '';
+}
+
 export function getWidthFromPressure(_pressure, _scaleFactor) {
   if (_scaleFactor < 0.5) return 1;
   return (1 + _pressure) * _scaleFactor;

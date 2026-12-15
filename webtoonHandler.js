@@ -28,6 +28,7 @@ import {
   logAddStroke,
   logEraseStrokes,
   logPage,
+  logFocus,
   isRecordingTimeline,
 } from './timelineHandler.js';
 
@@ -52,6 +53,8 @@ const state = {
   undoStack: [],           // webtoonで描いた {p,id} の履歴（戻す用）
   lastLoggedPage: null,
   lastViewLogAt: 0,
+  lastFocus: null,
+  lastFocusLogAt: 0,
   resizeTimer: null,
   tmodeWired: false,
 };
@@ -113,6 +116,9 @@ export function enterWebtoon() {
 
   state.active = true;
   appState.webtoonActive = true;
+  state.lastLoggedPage = null;   // 記録の重複抑制をリセット
+  state.lastFocus = null;
+  state.lastFocusLogAt = 0;
   try { updateButtons(); } catch {}   // ＜前/次＞ を隠す等、ツールバーを縦読み用に
   positionContainer();
   // 通常ビューを隠す（pdfSVG はそのまま＝状態保持）
@@ -575,13 +581,34 @@ function onScroll() {
   if (!best) return;
   appState.currentPageNum = best.p;
 
-  // ★縦読みでは view(ズーム追従)イベントを記録しない。
-  //   スクロールの連続した可視矩形を記録すると、再生側の通常ビューがカラム矩形へ
-  //   ズーム・スナップを連打して「ブルブル震える」ため。ページ切替と手書きの時系列だけ残し、
-  //   再生は全体表示のまま滑らかに進める。
-  if (isRecordingTimeline() && state.lastLoggedPage !== best.p) {
+  if (!isRecordingTimeline()) return;
+
+  // ページ切替
+  if (state.lastLoggedPage !== best.p) {
     logPage(best.p);
     state.lastLoggedPage = best.p;
+  }
+
+  // 視線枠(focus)：見ていた「列＋縦の帯」をページ正規化で記録。
+  // ★viewではなくfocus＝再生側はズームせず赤枠で見せる（ブルブル震え対策）。
+  //   変化があるとき＆150ms間隔でだけ記録して、イベント数を抑える。
+  const pageW = best.colW * state.colCount;   // 元ページ幅（2列なら colW×2）
+  const pageH = best.colH;
+  const br = best.el.getBoundingClientRect();
+  const visTopFrac = Math.min(1, Math.max(0, (cr.top - br.top) / br.height));
+  const visBotFrac = Math.min(1, Math.max(0, (cr.bottom - br.top) / br.height));
+  const v = {
+    nx: best.px0 / pageW,
+    nw: best.colW / pageW,
+    ny: (best.py0 + visTopFrac * best.colH) / pageH,
+    nh: Math.max(0.02, (visBotFrac - visTopFrac) * best.colH / pageH),
+  };
+  const lf = state.lastFocus;
+  const changed = !lf || lf.p !== best.p || Math.abs(lf.ny - v.ny) > 0.008 || Math.abs(lf.nw - v.nw) > 0.01;
+  if (changed && (now - (state.lastFocusLogAt || 0) >= 150)) {
+    logFocus(best.p, v);
+    state.lastFocus = { p: best.p, ny: v.ny, nw: v.nw };
+    state.lastFocusLogAt = now;
   }
 }
 

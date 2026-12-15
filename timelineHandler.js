@@ -1,6 +1,6 @@
 // timelineHandler.js
 import { pdfDoc, renderPageAsync, pdfScale } from './pdfHandler.js';
-import { getPaths, redrawFromStrokes } from './drawingHandler.js';
+import { getPaths, redrawFromStrokes, setFocusBox } from './drawingHandler.js';
 import { applyNormalizedView } from './viewportHandler.js';
 import { appState } from './appState.js';
 
@@ -71,6 +71,7 @@ export function loadTimelinePayload(payload) {
   baseTs = startEv?.baseTs ?? null;
 
   lastApplied = { page: null, visibleHash: null, partialLen: null };
+  try { setFocusBox(null); } catch {}   // 前の再生の赤枠を消す
 }
 
 // ===== logging API =====
@@ -90,6 +91,34 @@ export function logEraseStrokes(pageNum, strokeIds) {
   if (!recording || suppressLogging) return;
   if (!Array.isArray(strokeIds) || strokeIds.length === 0) return;
   events.push({ t: nowMsFromStart(), type: 'erase', page: pageNum, ids: strokeIds });
+}
+
+// 縦読みの「見ていた場所」記録。view同様の正規化矩形だが type=focus（ズームさせず赤枠で見せる）。
+export function logFocus(pageNum, v) {
+  if (!recording || suppressLogging || !v) return;
+  events.push({
+    t: nowMsFromStart(), type: 'focus', page: pageNum,
+    v: {
+      nx: +v.nx.toFixed(4), ny: +v.ny.toFixed(4),
+      nw: +v.nw.toFixed(4), nh: +v.nh.toFixed(4),
+    },
+  });
+}
+
+// timeMs 時点で最後に記録された focus（{page,v}）。無ければ null。
+function computeFocusAt(timeMs) {
+  let f = null;
+  if (!events) return null;
+  for (const ev of events) {
+    if (!ev) continue;
+    if (ev.t > timeMs) break;
+    if (ev.type === 'focus' && ev.v) f = { page: ev.page, v: ev.v };
+  }
+  return f;
+}
+
+export function hasFocusEvents() {
+  return Array.isArray(events) && events.some(e => e && e.type === 'focus');
 }
 
 // 部分拡大（表示範囲）の記録。view = {nx,ny,nw,nh}（ページに対する0〜1）
@@ -262,6 +291,12 @@ export async function applyAtTimeMs(timeMs) {
   if (!pdfDoc) return;
 
   const page = computePageAt(timeMs);
+
+  // 視線枠（縦読み録音のみ。現在ページに focus があれば赤枠表示、無ければ隠す）。
+  // 早期returnより前に毎フレーム更新する（手書き/表示が不変でも枠は動くため）。
+  const _focus = computeFocusAt(timeMs);
+  setFocusBox(_focus && _focus.page === page ? _focus.v : null);
+
   const { strokes, visibleHash, partialLen } = buildStrokesForTime(page, timeMs);
   const view = computeViewAt(timeMs, page);
   const viewKey = `${page}:${view.nx},${view.ny},${view.nw},${view.nh}`;
