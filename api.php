@@ -22,6 +22,9 @@ if (!is_dir($targetDir)) {
 const MAX_JSON_BYTES  = 10_000_000;   // 10MB
 const MAX_PDF_BYTES   = 50_000_000;   // 50MB
 const MAX_AUDIO_BYTES = 100_000_000;  // 100MB（必要に応じて）
+// AudioWorklet録音の逐次追記（生PCM s16le mono）。24kHz×2byte×30分 ≈ 86MB なので余裕をみて200MB。
+const MAX_PCM_BYTES   = 200_000_000;
+const INGEST_RATE     = 24000;        // audioWorklet.js / audioCapture.js の OUT_RATE と一致
 
 function json_error($msg, $code = 400) {
     http_response_code($code);
@@ -96,8 +99,8 @@ function can_delete($uuid, $me) {
 // （特に .clean.m4a は元音が消えた後はワーカーも再生成しないため永久に残る）や
 // meta/ にメール入りキャッシュが残るため、ここで一箇所に集約する。
 function delete_uuid_files($dir, $uuid) {
-    // files/ 側：拡張子ベタ置き（m4a の派生 .clean.m4a も忘れず）
-    foreach (['pdf', 'json', 'm4a', 'clean.m4a'] as $ext) {
+    // files/ 側：拡張子ベタ置き（m4a の派生 .clean.m4a、録音組み立て前の .pcm も忘れず）
+    foreach (['pdf', 'json', 'm4a', 'clean.m4a', 'pcm'] as $ext) {
         $p = $dir . $uuid . '.' . $ext;
         if (is_file($p)) @unlink($p);
     }
@@ -349,6 +352,70 @@ function openai_extract_title($text) {
     //   （例: 先頭「デ」E3 83 87 の E3 が剥がれ ??化）。Unicode 安全に preg_replace(/u) で。
     $t = preg_replace('/^[\s"\'“”「」『』（）()　]+|[\s"\'“”「」『』（）()　]+$/u', '', $t);
     return mb_substr($t, 0, 200);
+}
+
+// 所有者metaの一部フィールドだけ更新（他は温存）。CLI/Web混在でも置換できる meta_put を使う。
+function owner_merge($uuid, array $patch) {
+    $p = owner_path($uuid);
+    $o = is_file($p) ? json_decode(@file_get_contents($p), true) : null;
+    if (!is_array($o)) $o = [];
+    foreach ($patch as $k => $v) $o[$k] = $v;
+    meta_put($p, json_encode($o, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    return $o;
+}
+
+// PDFの1ページ目だけテキスト抽出（タイトル/著者の抽出用）。
+function pdf_first_page_text($pdfPath) {
+    if (!is_file($pdfPath)) return '';
+    $out = @shell_exec('/usr/bin/pdftotext -enc UTF-8 -q -l 1 ' . escapeshellarg($pdfPath) . ' - 2>/dev/null');
+    return is_string($out) ? trim($out) : '';
+}
+
+// 1ページ目テキストから著者名を抽出（失敗時は空文字）。タイトル抽出と同じ gpt-4o-mini。
+function openai_extract_author($text) {
+    $text = trim((string)$text);
+    if ($text === '') return '';
+    list($code, $resp) = openai_chat([
+        'model'       => 'gpt-4o-mini',
+        'temperature' => 0,
+        'max_tokens'  => 120,
+        'messages'    => [
+            ['role' => 'system', 'content' => 'あなたは文書のメタデータ抽出器です。与えられた論文1ページ目のテキストから、著者名だけを返してください。複数いれば「、」で区切る。所属・メール・前置き・説明・引用符は不要。著者が判別できなければ空文字を返してください。'],
+            ['role' => 'user', 'content' => mb_substr($text, 0, 4000)],
+        ],
+    ], 30);
+    if ($code < 200 || $code >= 300) return '';
+    $d = json_decode($resp, true);
+    $a = $d['choices'][0]['message']['content'] ?? '';
+    $a = trim(preg_replace('/\s+/u', ' ', (string)$a));
+    $a = preg_replace('/^[\s"\'“”「」『』（）()　]+|[\s"\'“”「」『』（）()　]+$/u', '', $a);
+    return mb_substr($a, 0, 120);
+}
+
+// 文字起こし(whisper生キャッシュ)から、校正で何を指摘したかの短い要約を作る（失敗時は空文字）。
+function build_share_summary($uuid) {
+    $raw = meta_dir() . $uuid . '.whisper.json';
+    if (!is_file($raw)) return '';
+    $j = json_decode(@file_get_contents($raw), true);
+    $segs = is_array($j) && is_array($j['segments'] ?? null) ? $j['segments'] : [];
+    $text = '';
+    foreach ($segs as $s) { $t = trim((string)($s['text'] ?? '')); if ($t !== '') $text .= $t . ' '; }
+    $text = trim($text);
+    if ($text === '') return '';
+    list($code, $resp) = openai_chat([
+        'model'       => 'gpt-4o-mini',
+        'temperature' => 0.2,
+        'max_tokens'  => 220,
+        'messages'    => [
+            ['role' => 'system', 'content' => 'これは論文の校正（添削）を口頭で述べた録音の文字起こしです。チェック者が何を指摘・助言したかの要点を、日本語で1〜2文（最大100字程度）にまとめてください。前置き・箇条書き・引用符は不要。'],
+            ['role' => 'user', 'content' => mb_substr($text, 0, 12000)],
+        ],
+    ], 40);
+    if ($code < 200 || $code >= 300) return '';
+    $d = json_decode($resp, true);
+    $sum = trim((string)($d['choices'][0]['message']['content'] ?? ''));
+    $sum = preg_replace('/\s+/u', ' ', $sum);
+    return mb_substr($sum, 0, 300);
 }
 
 function sniff_pdf($tmpPath) {
@@ -690,6 +757,69 @@ if ($method === 'POST') {
         exit;
     }
 
+    // ---- 2a) 録音チャンクの逐次受け取り（AudioWorklet録音）----
+    //   生PCM(s16le / INGEST_RATE / mono) を <uuid>.pcm に順次追記し、終了時に ffmpeg で m4a へ組み立てる。
+    //   MediaRecorder の「終了時に巨大blobをまとめて送る/一時停止でハング」を避け、落ちても送信済みは残す。
+    $ingest = $_POST['action'] ?? '';
+    if ($ingest === 'ingest_init' || $ingest === 'ingest_chunk' || $ingest === 'ingest_finish') {
+        $me = require_login();
+        $uuid = $_POST['uuid'] ?? '';
+        if (!is_valid_uuid($uuid)) json_error('Invalid uuid');
+        // 音声アップロード/注釈保存と同じ関所：PDFが存在し、かつ作成者本人のみ（他人uuidへの書き込み防止）。
+        if (!file_exists_for_uuid($targetDir, $uuid)) json_error('Unknown uuid (pdf not found)', 403);
+        if (!can_delete($uuid, $me)) json_error('この原稿に録音を保存する権限がありません（作成者のみ）', 403);
+
+        $pcmPath = safe_path($targetDir, $uuid, 'pcm');   // 組み立て前の生PCM（一時）
+
+        if ($ingest === 'ingest_init') {
+            @unlink($pcmPath);                             // 前回の残骸があれば消して0から
+            if (@file_put_contents($pcmPath, '', LOCK_EX) === false) json_error('Failed to init staging', 500);
+            echo json_encode(['status' => 'success', 'have' => 0]);
+            exit;
+        }
+
+        if ($ingest === 'ingest_chunk') {
+            if (!is_file($pcmPath)) json_error('録音が初期化されていません', 409);
+            if (!isset($_FILES['chunk']) || $_FILES['chunk']['error'] !== UPLOAD_ERR_OK) json_error('chunk missing');
+            clearstatcache(true, $pcmPath);
+            $have = (int)filesize($pcmPath);
+            $off  = (int)($_POST['off'] ?? -1);
+            $len  = (int)$_FILES['chunk']['size'];
+            if ($have + $len > MAX_PCM_BYTES) json_error('Recording too large', 413);
+            // 冪等：すでに受領済み範囲の再送（成功を取りこぼした再送）なら have を返して成功扱い
+            if ($off >= 0 && $off + $len <= $have) { echo json_encode(['status' => 'success', 'have' => $have]); exit; }
+            if ($off !== $have) json_error('offset mismatch (have=' . $have . ')', 409);
+            $bytes = file_get_contents($_FILES['chunk']['tmp_name']);
+            if ($bytes === false) json_error('Failed to read chunk', 500);
+            if (@file_put_contents($pcmPath, $bytes, FILE_APPEND | LOCK_EX) === false) json_error('Failed to append chunk', 500);
+            clearstatcache(true, $pcmPath);
+            echo json_encode(['status' => 'success', 'have' => (int)filesize($pcmPath)]);
+            exit;
+        }
+
+        if ($ingest === 'ingest_finish') {
+            clearstatcache(true, $pcmPath);
+            if (!is_file($pcmPath) || filesize($pcmPath) === 0) json_error('録音データがありません', 409);
+            $targetAudio = safe_path($targetDir, $uuid, 'm4a');
+            $cmd = '/usr/bin/ffmpeg -nostdin -y -f s16le -ar ' . INGEST_RATE . ' -ac 1 -i ' . escapeshellarg($pcmPath)
+                 . ' -c:a aac -b:a 64k -movflags +faststart ' . escapeshellarg($targetAudio) . ' 2>&1';
+            $out = @shell_exec($cmd);
+            clearstatcache(true, $targetAudio);
+            if (!is_file($targetAudio) || filesize($targetAudio) === 0) {
+                json_error('音声の組み立てに失敗しました: ' . mb_substr((string)$out, 0, 300), 500);
+            }
+            @unlink($pcmPath);                             // 生PCMは破棄
+            // 尺キャッシュは作り直し（audio_duration_sec が再実測する）
+            $o = read_owner($uuid);
+            if (is_array($o) && isset($o['audio_dur'])) {
+                unset($o['audio_dur']);
+                @meta_put(owner_path($uuid), json_encode($o, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            }
+            echo json_encode(['status' => 'success', 'audio' => 'files/' . $uuid . '.m4a']);
+            exit;
+        }
+    }
+
     // ---- 2) 音声アップロード（multipart: uuid + audio）----
     if (isset($_POST['uuid']) && isset($_FILES['audio']) && $_FILES['audio']['error'] === UPLOAD_ERR_OK) {
         $me = require_login();
@@ -801,6 +931,50 @@ if ($method === 'GET' && ($_GET['action'] ?? '') === 'request_get') {
         'canCheck'    => $amReviewer,   // 被依頼者だけがチェック可。他は閲覧のみ
         'myStatus'    => $amReviewer ? ($rv['status'] ?? 'pending') : null,
         'myResult'    => $amReviewer ? ($rv['result_uuid'] ?? null) : null,
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+// ---- GET: 共有カード（?action=share_card&uuid=）----
+//   URLだけだと中身が分からないので、共有時にタイトル・著者・チェック者・録音の要約を添える。
+//   著者/要約はコストがあるので初回だけ生成して所有者metaにキャッシュ（以後は再課金なし）。
+if ($method === 'GET' && ($_GET['action'] ?? '') === 'share_card') {
+    $uuid = $_GET['uuid'] ?? '';
+    if (!is_valid_uuid($uuid)) json_error('Invalid uuid');
+    $o = read_owner($uuid);
+    // 閲覧権限と同じ関所（限定公開は作成者＋指定相手のみ・それ以外は公開）。$me は未ログインなら null。
+    $me = nkmrauth_identity();
+    if (is_array($o) && !can_view_review($o, $me)) json_error('この校正を共有する権限がありません', 403);
+
+    $title    = is_array($o) ? trim((string)($o['title'] ?? '')) : '';
+    $reviewer = is_array($o) ? trim((string)($o['name'] ?? '')) : '';
+
+    // 著者：キャッシュ優先。未取得ならPDF1ページ目から抽出してキャッシュ（取れなければ空のままにしない印として'-'は使わず空）。
+    $author = is_array($o) ? trim((string)($o['author'] ?? '')) : '';
+    if ($author === '' && !($o['author_tried'] ?? false)) {
+        $pdf = safe_path($targetDir, $uuid, 'pdf');
+        $author = openai_extract_author(pdf_first_page_text($pdf));
+        // 抽出を試みた事実も記録（毎回の共有で無駄に再課金しないため）
+        $o = owner_merge($uuid, ['author' => $author, 'author_tried' => true]);
+    }
+
+    // 録音の要約：キャッシュ優先。未生成で文字起こしがあれば作ってキャッシュ。無ければ空。
+    $summary = is_array($o) ? trim((string)($o['share_summary'] ?? '')) : '';
+    if ($summary === '' && !($o['share_summary_tried'] ?? false)) {
+        $summary = build_share_summary($uuid);
+        if ($summary !== '') {
+            $o = owner_merge($uuid, ['share_summary' => $summary, 'share_summary_tried' => true]);
+        }
+        // 文字起こしがまだ無い場合は tried を立てない（後で出来たら作れるように）
+    }
+
+    echo json_encode([
+        'status'   => 'success',
+        'title'    => $title,
+        'author'   => $author,
+        'reviewer' => $reviewer,
+        'summary'  => $summary,
+        'url'      => 'https://' . ($_SERVER['HTTP_HOST'] ?? 'pr.nkmr.io') . '/' . $uuid,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }

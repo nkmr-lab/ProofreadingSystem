@@ -238,13 +238,14 @@ export async function importDataZipFile(zipFile){
   // ---- 3) audio（sessionの有無に関係なく）----
   const audioEntryM4A = zip.file('audio.m4a');
   const audioEntryMP4 = zip.file('audio.mp4');
-  const audioEntry = audioEntryM4A || audioEntryMP4;
+  const audioEntryWAV = zip.file('audio.wav');   // ローカル録音/救済はWAV(24kHz)で出る
+  const audioEntry = audioEntryM4A || audioEntryMP4 || audioEntryWAV;
   if (audioEntry) {
     let audioBlob = await audioEntry.async('blob');
 
     // ★ iPhone Safari対策：blob.type が空なら付け直す
     if (!audioBlob.type) {
-      const mime = audioEntryMP4 ? 'video/mp4' : 'audio/mp4'; // m4aは audio/mp4 が実体
+      const mime = audioEntryMP4 ? 'video/mp4' : (audioEntryWAV ? 'audio/wav' : 'audio/mp4'); // m4aは audio/mp4 が実体
       audioBlob = audioBlob.slice(0, audioBlob.size, mime);
     }
 

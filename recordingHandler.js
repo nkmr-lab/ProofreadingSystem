@@ -3,7 +3,8 @@ import { attachPointerDrawing } from './inputHandler.js';
 import { updateButtons } from './UIHandler.js';
 import { appState } from './appState.js';
 import { ensureUUID, ensureUUIDLocal, getFirstPageText } from './pdfHandler.js';
-import { startMp4Recording, stopRecordingAndUpload, stopRecUI, stopRecordingLocalOnly, pauseMic, resumeMic } from './audioHandler.js';
+import { stopRecUI } from './audioHandler.js';
+import { startCapture, stopCaptureServer, stopCaptureLocal, setCapturePaused } from './audioCapture.js';
 import { setHidden, setDisabled } from './htmlHandler.js';
 import { getPdfBlob, exportLocalRecordingAsZip, saveAnnotations } from './storageHandler.js';
 import { DrawingMode } from './drawingHandler.js';
@@ -27,8 +28,9 @@ export async function startRecordingOnServer(){
     appState.uuid = newUuid;
     appState.drawingMode = DrawingMode.DRAWING;
 
-    // mp4のみ許可で録音開始
-    await startMp4Recording(newUuid);
+    // AudioWorklet録音開始（24kHz生PCMを逐次サーバへ追記）
+    gapWarnedOnce = false;
+    await startCapture(newUuid, 'server', { onGapWarn: warnRecGap });
 
     document.getElementById('recordServer').textContent = '● サーバー録音中';
     setHidden('recordLocal', true);
@@ -63,8 +65,9 @@ export async function startRecordingOnLocal(){
     appState.uuid = newUuid;
     appState.drawingMode = DrawingMode.DRAWING;
 
-    // mp4のみ許可で録音開始
-    await startMp4Recording(newUuid);
+    // AudioWorklet録音開始（24kHz生PCMを端末内に蓄積→終了時にWAV化）
+    gapWarnedOnce = false;
+    await startCapture(newUuid, 'local', { onGapWarn: warnRecGap });
 
     document.getElementById('recordLocal').textContent = '● ローカル録音中';
     setHidden('recordServer', true);
@@ -81,16 +84,28 @@ export async function startRecordingOnLocal(){
   updateButtons();
 }
 
-// 録音の一時停止/再開。音声(MediaRecorder)とタイムライン時計の両方を止める。
+// 録音フレームが一定時間途切れた時の警告（マイク喪失・worklet停止の検知）。
+// onGapWarn から呼ばれる。多発しても鬱陶しくないよう、画面警告は録音中1回だけ。
+let gapWarnedOnce = false;
+function warnRecGap(){
+  hud('⚠ 録音の音が途切れています（マイク確認）');
+  console.warn('recording gap detected: no audio frames for >1.5s');
+  if (!gapWarnedOnce){
+    gapWarnedOnce = true;
+    try { alert('マイクの音声が途切れているようです。マイクの許可やイヤホン接続を確認してください。手書きは記録され続けます。'); } catch(_){}
+  }
+}
+
+// 録音の一時停止/再開。音声(AudioWorklet)とタイムライン時計の両方を止める。
 export function togglePauseRecording(){
   if (!appState.isRecording) return;
   if (!appState.isPaused){
     appState.isPaused = true;
-    pauseMic();
+    setCapturePaused(true);
     pauseTimeline();
   } else {
     appState.isPaused = false;
-    resumeMic();
+    setCapturePaused(false);
     resumeTimeline();
   }
   const btn = document.getElementById('recordPause');
@@ -112,12 +127,12 @@ export async function stopRecording(){
   if (sbtn) sbtn.textContent = '■ 保存中…';
   try {
     if (appState.recordTarget === 'server') {
-      const result = await stopRecordingAndUpload();
+      const result = await stopCaptureServer();
       if( result.status === 'upload_error') {
         const pdfBlob = await getPdfBlob();
-        await exportLocalRecordingAsZip({ pdfBlob, audioBlob: result.audioBlob, audioExt: 'm4a', });
+        await exportLocalRecordingAsZip({ pdfBlob, audioBlob: result.wavBlob, audioExt: 'wav', });
         alert('サーバにアップロードできなかったため、チェック結果をダウンロードしました。このファイルを共有して下さい。ZIP読み込みでチェック状況を表示することができます。');
-        setTimeout(()=>location.assign('/'), 100);  
+        setTimeout(()=>location.assign('/'), 100);
       } else if( result.status !== 'error' ){
         await saveAnnotations(buildTimelinePayload());
         // 字幕を裏で先に生成しておく（keepaliveで画面遷移後も継続）。開いた時には出来ている。
@@ -155,10 +170,10 @@ export async function stopRecording(){
         setTimeout(()=>location.assign(`/${appState.uuid}`), 100);
       }
     } else if (appState.recordTarget === 'local') {
-      const local = await stopRecordingLocalOnly(); // { uuid, blob, mime }
-      if (!local?.blob) throw new Error('録音データが取得できませんでした');
+      const local = await stopCaptureLocal(); // { status:'local', wavBlob }
+      if (!local?.wavBlob) throw new Error('録音データが取得できませんでした');
       const pdfBlob = await getPdfBlob();
-      await exportLocalRecordingAsZip({ pdfBlob, audioBlob: local.blob, audioExt: 'm4a', });
+      await exportLocalRecordingAsZip({ pdfBlob, audioBlob: local.wavBlob, audioExt: 'wav', });
       alert('チェック結果をダウンロードしました。このファイルを共有して下さい。ZIP読み込みでチェック状況を表示することができます。');
       setTimeout(()=>location.assign('/'), 100);
     }

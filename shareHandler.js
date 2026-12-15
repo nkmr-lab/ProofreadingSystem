@@ -7,6 +7,38 @@ import { escapeHtml, fetchRoster, renderMemberPicker, setPickerStatus } from './
 
 function shareUrl(){ return location.origin + '/' + appState.uuid; }
 
+// 共有時に添える内容（タイトル・著者・チェック者・録音の要約）。copyOrShare が参照する。
+let shareComposed = { title: '校正結果', body: '', full: shareUrl() };
+
+// 「📄タイトル / ✍️著者 / 🔍チェック / 🗒️要約」＋URL のテキストを組み立てる。
+function composeShareText(card){
+  const url = shareUrl();
+  const title = (card?.title || '').trim();
+  const lines = [];
+  lines.push(`📄 ${title || '（無題のPDF）'}`);
+  if (card?.author)   lines.push(`✍️ 著者: ${card.author}`);
+  if (card?.reviewer) lines.push(`🔍 チェック: ${card.reviewer}`);
+  if (card?.summary)  lines.push(`🗒️ ${card.summary}`);
+  const body = lines.join('\n');
+  return { title: title || '校正結果', body, full: body + '\n' + url, url };
+}
+
+// 共有カードをサーバから取得してプレビュー欄を埋める（失敗してもURLだけで共有できる）。
+async function loadShareCard(){
+  shareComposed = composeShareText(null);   // まずはタイトル無しの枠（URLは必ず入る）
+  const ta = document.getElementById('shareText');
+  if (ta) ta.value = shareComposed.full;
+  try {
+    const res = await fetch(`api.php?action=share_card&uuid=${encodeURIComponent(appState.uuid)}`);
+    const card = await res.json().catch(() => null);
+    if (card && card.status === 'success') {
+      shareComposed = composeShareText(card);
+      const el = document.getElementById('shareText');
+      if (el) el.value = shareComposed.full;
+    }
+  } catch (_) { /* URLだけで共有できるので握りつぶす */ }
+}
+
 export async function openShareDialog(){
   if (!appState.uuid) return;
   closeShareDialog();
@@ -35,9 +67,10 @@ export async function openShareDialog(){
         <span>🔗 共有</span>
         <button id="shareClose" class="btn btn--icon" title="閉じる">✕</button>
       </div>
+      <textarea id="shareText" class="share-text" readonly rows="4"
+        style="width:100%;box-sizing:border-box;resize:vertical;font:inherit;line-height:1.5;padding:8px;margin-bottom:8px;border:1px solid #ccc;border-radius:8px;white-space:pre-wrap;">${escapeHtml(shareUrl())}</textarea>
       <div class="share-link">
-        <input id="shareUrl" type="text" readonly value="${escapeHtml(shareUrl())}">
-        <button id="shareCopy" class="btn btn--primary">${navigator.share ? '共有' : 'コピー'}</button>
+        <button id="shareCopy" class="btn btn--primary">${navigator.share ? '📤 内容ごと共有' : '📋 内容ごとコピー'}</button>
       </div>
       ${ownerSection}
     </div>`;
@@ -45,6 +78,8 @@ export async function openShareDialog(){
   document.body.appendChild(backdrop);
   document.getElementById('shareClose').addEventListener('click', closeShareDialog);
   document.getElementById('shareCopy').addEventListener('click', copyOrShare);
+
+  loadShareCard();   // タイトル・著者・要約を取り寄せてプレビューに反映（非同期）
 
   if (appState.isOwner) initOwnerControls();
 }
@@ -54,16 +89,21 @@ export function closeShareDialog(){
 }
 
 async function copyOrShare(){
-  const url = shareUrl();
+  // プレビュー欄を正とする（ユーザが手で編集した場合も尊重）。未取得でも URL だけは入っている。
+  const ta = document.getElementById('shareText');
+  const full = (ta?.value ?? shareComposed.full).trim();
+  const url = shareComposed.url || shareUrl();
+  // navigator.share は本文(body)＋URLを分けて渡す（本文にURL重複を入れない）。
+  const body = (ta && ta.value.trim() === shareComposed.full.trim()) ? shareComposed.body : full.replace(url, '').trim();
   try {
-    if (navigator.share) { await navigator.share({ title: '校正結果', url }); return; }
+    if (navigator.share) { await navigator.share({ title: shareComposed.title || '校正結果', text: body, url }); return; }
   } catch (e) { if (e && e.name === 'AbortError') return; }
   try {
-    await navigator.clipboard.writeText(url);
+    await navigator.clipboard.writeText(full);
     const btn = document.getElementById('shareCopy');
     if (btn) { const o = btn.textContent; btn.textContent = 'コピーしました'; setTimeout(()=>{ btn.textContent = o; }, 1500); }
   } catch {
-    window.prompt('このURLをコピーして共有してください', url);
+    window.prompt('コピーして共有してください', full);
   }
 }
 
