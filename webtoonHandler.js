@@ -52,6 +52,7 @@ const state = {
   fab: null,
   strips: [],              // { el, img, ink, p, col, px0, py0, colW, colH, scale, rendered }
   colCount: 2,             // 1 or 2
+  stripW: 0,               // 短冊の表示幅(px)。広い画面では列が縦長すぎないよう上限で絞る
   io: null,                // IntersectionObserver（短冊を近づいたら描画）
   pageRenderPromises: new Map(), // p -> Promise（1ページを2列で1回だけ描く）
   objectUrls: new Set(),
@@ -216,13 +217,35 @@ function onResize() {
 // ============================================================================
 // 短冊の組み立て（まずプレースホルダを並べ、見えたら画像/インクを描く）
 // ============================================================================
+// 短冊の表示幅を決める。スマホ(細い画面)は従来どおりほぼ全幅。
+// 広いブラウザでは全幅にすると1列が画面の何倍も縦長になるため、
+// 「1短冊の高さが画面高の MAX_STRIP_VH 倍」を超えないよう幅を絞り、中央に置く。
+const MAX_STRIP_VH = 1.5;
+async function computeStripWidth() {
+  const c = state.container;
+  const avail = c.clientWidth || window.innerWidth;
+  let stripW = avail;
+  try {
+    const first = await pdfDoc.getPage(1);
+    const v0 = first.getViewport({ scale: 1 });
+    const colW0 = (state.colCount === 2) ? v0.width / 2 : v0.width;
+    const colAspect = colW0 / v0.height;            // 1列の 幅/高さ（縦長ほど小さい）
+    const maxH = window.innerHeight * MAX_STRIP_VH;  // 1短冊の高さ上限
+    const fullH = stripW / colAspect;                // 全幅にしたときの高さ
+    if (fullH > maxH) stripW = Math.round(maxH * colAspect);
+    stripW = Math.max(240, Math.min(stripW, avail)); // 下限240px・コンテナ幅は超えない
+  } catch {}
+  return stripW;
+}
+
 async function buildStrips() {
   const c = state.container;
   if (!c || !pdfDoc) return;
   clearStrips();
 
-  const stripW = c.clientWidth || window.innerWidth;
   const n = pdfDoc.numPages;
+  const stripW = await computeStripWidth();
+  state.stripW = stripW;
 
   for (let p = 1; p <= n; p++) {
     let page;
@@ -242,6 +265,7 @@ async function buildStrips() {
 
       const el = document.createElement('div');
       el.className = 'wt-strip';
+      el.style.width = stripW + 'px';   // 全幅ではなく上限で絞った幅（margin:auto で中央寄せ）
       el.style.height = stripH + 'px';
 
       const ph = document.createElement('div');
@@ -305,7 +329,8 @@ function ensurePageImage(p) {
     const page = await pdfDoc.getPage(p);
     const base = page.getViewport({ scale: 1 });
     const PW = base.width;
-    const stripW = state.container.clientWidth || window.innerWidth;
+    // buildStrips で決めた表示幅に合わせて描く（短冊の CSS 幅と一致させる）
+    const stripW = state.stripW || state.container.clientWidth || window.innerWidth;
     const colW = (state.colCount === 2) ? PW / 2 : PW;
 
     let renderScale = (stripW / colW) * SUPERSAMPLE;
