@@ -62,6 +62,13 @@ let gapTimer = null;
 let warnedGap = false;
 let onGap = null;           // フレーム途切れ検知のコールバック（UI 警告用）
 
+// ---- 画面ロック対策（Wake Lock）と、ロック明けのマイク復帰 ----
+let wakeLock = null;
+let lifecycleArmed = false;
+let recoverArmed = false;
+let recovering = false;
+let recoverGestureHandler = null;
+
 let uploadSeq = 0;          // 次にアップロードすべき seq（サーバ録音）
 let serverBytes = 0;        // サーバが受領済みのバイト数（= 次の off）
 let pumpPromise = null;     // アップロードループ
@@ -177,6 +184,118 @@ async function assembleWavBlob() {
   return new Blob([toWav(pcm)], { type: 'audio/wav' });
 }
 
+// worklet から届く100msフレーム（PCM＋dBFS）。録音中/復帰後で共通に使う。
+function onFrame(e) {
+  const d = e.data;
+  if (!d || !d.pcm) return;
+  lastFrameAt = performance.now();
+  // 音が戻った＝途切れ警告・復帰待ちを解除
+  if (warnedGap || recoverArmed) { warnedGap = false; disarmRecoverGesture(); }
+  setRecLevel(dbToPct(d.db));
+  if (!active || paused) return;          // 停止後/一時停止中は捨てる
+  frames.push(new Int16Array(d.pcm));
+  if (frames.length >= FRAMES_PER_CHUNK) { flushChunk().catch(err => console.warn('flushChunk failed', err)); }
+}
+
+// マイク→AudioContext→worklet のグラフを作る（開始時・ロック明けの作り直しで共通）。
+async function buildAudioGraph() {
+  stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (_) {} }
+  await ctx.audioWorklet.addModule('audioWorklet.js');
+  node = new AudioWorkletNode(ctx, 'pr-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+  source = ctx.createMediaStreamSource(stream);
+  source.connect(node);
+  node.connect(ctx.destination);            // worklet は出力を書かない＝無音。グラフを確実に駆動させるため接続。
+  node.port.onmessage = onFrame;
+  lastFrameAt = performance.now();
+}
+
+// 画面をロックさせない（対応端末のみ・iOS16.4+/Android可。非対応や拒否は無視して録音継続）。
+async function requestWakeLock() {
+  try {
+    if (navigator.wakeLock?.request && document.visibilityState === 'visible') {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener?.('release', () => { wakeLock = null; });
+    }
+  } catch (_) { wakeLock = null; }
+}
+function releaseWakeLock() {
+  try { wakeLock && wakeLock.release(); } catch (_) {}
+  wakeLock = null;
+}
+
+// 画面復帰（visible）で：Wake Lock を取り直し、ctx/マイクを復帰させる。
+function onVisible() {
+  if (document.visibilityState !== 'visible' || !active) return;
+  requestWakeLock();
+  tryRecover(true);
+}
+function armLifecycle() {
+  if (lifecycleArmed) return;
+  lifecycleArmed = true;
+  document.addEventListener('visibilitychange', onVisible);
+  requestWakeLock();
+}
+function disarmLifecycle() {
+  if (!lifecycleArmed) return;
+  lifecycleArmed = false;
+  document.removeEventListener('visibilitychange', onVisible);
+  disarmRecoverGesture();
+  releaseWakeLock();
+}
+
+// 自動で戻らないとき、次のユーザー操作（タップ）を合図に確実に再開する
+// （iOS は suspend 明けの resume/getUserMedia にユーザー操作が要る）。
+function armRecoverGesture() {
+  if (recoverArmed) return;
+  recoverArmed = true;
+  recoverGestureHandler = () => { disarmRecoverGesture(); tryRecover(true); };
+  window.addEventListener('pointerdown', recoverGestureHandler, { passive: true });
+  window.addEventListener('touchend', recoverGestureHandler, { passive: true });
+}
+function disarmRecoverGesture() {
+  recoverArmed = false;
+  if (recoverGestureHandler) {
+    window.removeEventListener('pointerdown', recoverGestureHandler);
+    window.removeEventListener('touchend', recoverGestureHandler);
+    recoverGestureHandler = null;
+  }
+}
+
+// マイク入力の復帰。full=false は ctx.resume() だけ（タイマーからの軽い再試行）。
+// full=true は ctx 作り直し／マイク取り直しまで行う（visible・タップ時）。
+async function tryRecover(full) {
+  if (recovering || !active || paused || finalized) return;
+  recovering = true;
+  try {
+    if (full && (!ctx || ctx.state === 'closed')) {
+      try { source && source.disconnect(); } catch (_) {}
+      try { node && node.disconnect(); } catch (_) {}
+      try { stream && stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      node = null; source = null; stream = null; ctx = null;
+      await buildAudioGraph();               // db/seq は保持したまま録音継続
+      return;
+    }
+    if (ctx && ctx.state === 'suspended') { try { await ctx.resume(); } catch (_) {} }
+    if (full) {
+      const tr = stream && stream.getAudioTracks ? stream.getAudioTracks()[0] : null;
+      if (!tr || tr.readyState === 'ended') {   // マイクのトラックが死んでいたら取り直して繋ぎ直す
+        try { source && source.disconnect(); } catch (_) {}
+        try { stream && stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        source = ctx.createMediaStreamSource(stream);
+        source.connect(node);
+      }
+    }
+    // ★lastFrameAt はここで触らない：実フレームが来るまで途切れ検知を生かす
+  } catch (e) {
+    console.warn('audio recover failed', e);
+  } finally {
+    recovering = false;
+  }
+}
+
 // ---- 録音開始 ----
 // mode: 'server' | 'local'。onGapWarn: フレームが途切れた時に1度だけ呼ぶ（UI警告用）。
 export async function startCapture(uuid, _mode, { onGapWarn } = {}) {
@@ -200,27 +319,7 @@ export async function startCapture(uuid, _mode, { onGapWarn } = {}) {
   db = await openDb();
   await dbClear(db);                        // 前回録音の残骸を掃除
 
-  stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (_) {} }
-  await ctx.audioWorklet.addModule('audioWorklet.js');
-
-  node = new AudioWorkletNode(ctx, 'pr-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
-  source = ctx.createMediaStreamSource(stream);
-  source.connect(node);
-  node.connect(ctx.destination);            // worklet は出力を書かない＝無音。グラフを確実に駆動させるため接続。
-
-  lastFrameAt = performance.now();
-  node.port.onmessage = (e) => {
-    const d = e.data;
-    if (!d || !d.pcm) return;
-    lastFrameAt = performance.now();
-    warnedGap = false;
-    setRecLevel(dbToPct(d.db));
-    if (!active || paused) return;          // 停止後/一時停止中は捨てる
-    frames.push(new Int16Array(d.pcm));
-    if (frames.length >= FRAMES_PER_CHUNK) { flushChunk().catch(err => console.warn('flushChunk failed', err)); }
-  };
+  await buildAudioGraph();                   // マイク→ctx→worklet（復帰時も同じ経路を使う）
 
   // サーバ録音は先に init（0から追記開始）してからアップロードループを回す
   if (mode === 'server') {
@@ -231,15 +330,20 @@ export async function startCapture(uuid, _mode, { onGapWarn } = {}) {
     active = true;
   }
 
-  // フレーム途切れ監視（worklet 死亡・マイク喪失の検知）
+  // フレーム途切れ監視（worklet 死亡・マイク喪失・画面ロックの検知）
   gapTimer = setInterval(() => {
     if (!active || paused) return;
-    if (performance.now() - lastFrameAt > GAP_WARN_MS && !warnedGap) {
-      warnedGap = true;
-      if (onGap) try { onGap(); } catch (_) {}
+    if (performance.now() - lastFrameAt > GAP_WARN_MS) {
+      tryRecover(false);          // まず軽く自動再開（ctx.resume）を試す
+      if (!warnedGap) {
+        warnedGap = true;
+        armRecoverGesture();      // 戻らなければ次のタップで確実に再開
+        if (onGap) try { onGap(); } catch (_) {}
+      }
     }
   }, 500);
 
+  armLifecycle();                 // 画面ロック抑止＋復帰ハンドラ
   startRecUI();
   appState.isRecording = true;
 }
@@ -257,6 +361,7 @@ function teardown() {
   try { stream && stream.getTracks().forEach(t => t.stop()); } catch (_) {}
   try { ctx && ctx.close(); } catch (_) {}
   clearInterval(gapTimer); gapTimer = null;
+  disarmLifecycle();                         // Wake Lock 解放・復帰ハンドラ撤去
   node = null; source = null; stream = null; ctx = null;
 }
 

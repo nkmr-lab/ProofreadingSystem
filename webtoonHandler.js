@@ -169,6 +169,22 @@ export function enterWebtoon() {
   }
   updateToggleLabel();
   syncWtCheckPhoneClass();
+  lockOrientation();   // 対応端末では縦固定（iOS Safariタブは非対応＝OSの回転ロック頼み）
+}
+
+// 画面の縦固定。Screen Orientation API 対応端末（Android/Chromebook/PC）でのみ効く。
+// iOS Safari のタブは未対応で例外になるが握りつぶす（録音やチェックは続行）。
+function lockOrientation() {
+  try {
+    const o = screen.orientation;
+    if (o && typeof o.lock === 'function') o.lock('portrait').catch(() => {});
+  } catch (_) {}
+}
+function unlockOrientation() {
+  try {
+    const o = screen.orientation;
+    if (o && typeof o.unlock === 'function') o.unlock();
+  } catch (_) {}
 }
 
 export function exitWebtoon() {
@@ -200,6 +216,7 @@ export function exitWebtoon() {
   try { updateButtons(); } catch {}   // ＜前/次＞ を戻す等
   updateToggleLabel();
   document.body.classList.remove('wt-check-phone');
+  unlockOrientation();
 }
 
 function updateToggleLabel() {
@@ -556,15 +573,19 @@ function cancelLiveDraw() {
   state.draw = null;
 }
 
+// 2本目が触れてから、この距離(px)動いて初めてスクロール確定にする。
+// （短い線を描くときの手のひら等の偶発タッチでスクロールに化けるのを防ぐ）
+const TWO_FINGER_THRESH = 8;
 function beginTwoFinger() {
   const midY = twoFingerMidY();
   if (midY == null) return;
-  state.twoFinger = { lastY: midY, lastT: performance.now(), vy: 0 };
+  state.twoFinger = { pending: true, startY: midY, lastY: midY, lastT: performance.now(), vy: 0 };
 }
 // 指が1本抜けて再び2本になった等で基準がズレないよう、現在位置に貼り直す
 function resetTwoFingerAnchor() {
   const midY = twoFingerMidY();
-  if (midY == null) return;
+  if (midY == null || !state.twoFinger) return;
+  state.twoFinger.startY = midY;
   state.twoFinger.lastY = midY;
   state.twoFinger.lastT = performance.now();
   state.twoFinger.vy = 0;
@@ -630,9 +651,8 @@ function onDown(e) {
     stopInertia();
     if (touchDrawOn()) {
       if (state.twoFinger) { e.preventDefault(); return; }           // 既に2本指中（3本目など）
-      if (state.touches.size >= 2) {                                 // 2本目が触れた＝スクロールへ
-        cancelLiveDraw();                                            // 描きかけは捨てる
-        beginTwoFinger();
+      if (state.touches.size >= 2) {                                 // 2本目が触れた＝スクロール候補（保留）
+        beginTwoFinger();                                            // 動くまで描きかけは消さない
         e.preventDefault();
         return;
       }
@@ -672,7 +692,22 @@ function onMove(e) {
   if (e.pointerType === 'touch' && state.touches.has(e.pointerId)) {
     state.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   }
-  if (state.twoFinger) { e.preventDefault(); updateTwoFinger(); return; }
+  if (state.twoFinger) {
+    e.preventDefault();
+    if (state.twoFinger.pending) {
+      // まだスクロール確定前。2本の中点が動いたらスクロールに確定（描きかけを捨てる）。
+      const midY = twoFingerMidY();
+      if (midY != null && Math.abs(midY - state.twoFinger.startY) > TWO_FINGER_THRESH) {
+        cancelLiveDraw();
+        state.twoFinger.pending = false;
+        state.twoFinger.lastY = midY;
+        state.twoFinger.lastT = performance.now();
+      }
+      return;   // 確定前は描画もスクロールもしない
+    }
+    updateTwoFinger();
+    return;
+  }
 
   const d = state.draw;
   if (!d || e.pointerId !== d.pointerId) return;
@@ -704,12 +739,21 @@ function updateLive() {
 function onUp(e) {
   if (e.pointerType === 'touch') state.touches.delete(e.pointerId);
 
-  // 2本指スクロール中の指離し：2本未満になったら慣性へ、まだ残るなら基準を貼り直す
+  // 2本指スクロール中の指離し
   if (state.twoFinger) {
-    e.preventDefault();
-    if (state.touches.size < 2) endTwoFinger();
-    else resetTwoFingerAnchor();
-    return;
+    if (state.twoFinger.pending) {
+      // まだスクロール確定前に指が離れた
+      if (state.touches.size >= 2) { resetTwoFingerAnchor(); e.preventDefault(); return; }  // 3本→2本
+      const drawingLifted = state.draw && e.pointerId === state.draw.pointerId;
+      state.twoFinger = null;
+      if (!drawingLifted) { e.preventDefault(); return; }   // 偶発の2本目が離れた＝描画は継続
+      // 描いていた指が離れた→下の通常終了へ落ちて線を確定する
+    } else {
+      e.preventDefault();
+      if (state.touches.size < 2) endTwoFinger();   // 2本未満＝慣性スクロールへ
+      else resetTwoFingerAnchor();
+      return;
+    }
   }
 
   const d = state.draw;

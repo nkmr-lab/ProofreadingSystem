@@ -92,7 +92,7 @@ function warnRecGap(){
   console.warn('recording gap detected: no audio frames for >1.5s');
   if (!gapWarnedOnce){
     gapWarnedOnce = true;
-    try { alert('マイクの音声が途切れているようです。マイクの許可やイヤホン接続を確認してください。手書きは記録され続けます。'); } catch(_){}
+    try { alert('マイクの音声が途切れているようです。画面をロックした後などに起きます。このメッセージを閉じて画面を一度タップすると録音を再開します（マイクの許可・イヤホン接続もご確認を）。手書きは記録され続けます。'); } catch(_){}
   }
 }
 
