@@ -7,6 +7,7 @@ import { setAudioSourceOrFallback, setupCleanAudioToggle } from './audioHandler.
 import { loadSilenceProfile, attachSilenceSkip } from './silenceHandler.js';
 import { loadTranscript } from './transcriptHandler.js';
 import { loadReview } from './reviewHandler.js';
+import { loadSummary } from './summaryHandler.js';
 import { loadRequestForCheck } from './requestHandler.js';
 import { appState } from './appState.js';
 import { getLocalTimeString } from './subModule.js';
@@ -81,6 +82,8 @@ export async function loadDataFromServer(_uuid){
       if (data.audio) loadTranscript(_uuid);
       // AI査読（ログイン限定・原稿PDFが対象なので音声の有無に関係なく）。未ログインは401→UI出ない
       loadReview(_uuid);
+      // チェックのまとめ（ログイン限定・録音の文字起こしが材料）。未ログインは401→UI出ない
+      if (data.audio) loadSummary(_uuid);
 
       updateButtons();
 

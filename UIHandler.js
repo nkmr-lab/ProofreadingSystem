@@ -42,6 +42,7 @@ export function updateButtons() {
             setHidden('cleanAudioToggle', true);
             setHidden('shareReview', true);
             setHidden('genTranscript', true);   // 文字起こしは静的モード中は出さない
+            setHidden('genSummary', true);       // チェックのまとめも静的モード中は出さない
             setHidden('genReview', true);        // AI査読も静的モード中は出さない
             setHidden('prev-page', false);
             setHidden('next-page', false);

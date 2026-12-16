@@ -47,6 +47,7 @@ $logoutUrl = nkmrauth_logout_url();
 <button id="cleanAudioToggle" class="btn speedBtn" title="録音のノイズを抑え、音量を整えた音声に切り替えます" style="display:none;">✨クリーン音声</button>
 <?php if ($me): // 文字起こし・AI査読は研究室ログイン限定 ?>
 <button id="genTranscript" class="btn btn--secondary" style="display:none;">📝 文字起こし</button>
+<button id="genSummary" class="btn btn--secondary" style="display:none;">🗒️ チェックのまとめ</button>
 <button id="genReview" class="btn btn--secondary" style="display:none;">🧐 AI査読</button>
 <?php endif; ?>
 
@@ -139,6 +140,16 @@ $logoutUrl = nkmrauth_logout_url();
     </span>
   </div>
   <div id="reviewBody"></div>
+</div>
+<div id="summaryPanel" style="display:none;">
+  <div class="transcript-head">
+    <span>🗒️ チェックのまとめ（録音の文字起こしから自動生成）</span>
+    <span style="display:flex; gap:6px;">
+      <button id="summaryRegen" class="btn btn--icon" title="まとめをやり直す">🔄</button>
+      <button id="summaryClose" class="btn btn--icon" title="閉じる">✕</button>
+    </span>
+  </div>
+  <div id="summaryBody"></div>
 </div>
 <?php endif; ?>
 

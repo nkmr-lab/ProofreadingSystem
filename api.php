@@ -106,7 +106,7 @@ function delete_uuid_files($dir, $uuid) {
     }
     // meta/ 側：所有者メタ＋文字起こし/査読キャッシュ（whisper・gpt・review）
     $metaDir = meta_dir();
-    foreach (['json', 'whisper.json', 'gpt.json', 'review.json'] as $ext) {
+    foreach (['json', 'whisper.json', 'gpt.json', 'review.json', 'summary.json'] as $ext) {
         $p = $metaDir . $uuid . '.' . $ext;
         if (is_file($p)) @unlink($p);
     }
@@ -418,6 +418,45 @@ function build_share_summary($uuid) {
     return mb_substr($sum, 0, 300);
 }
 
+// 文字起こし(whisper生キャッシュ)から「チェックのまとめ」を作る。
+//   = チェック者が何を指摘・助言したかの要点(配列)＋全体のひとこと所感。失敗時は null。
+//   依頼者が後で見返せるよう、対面MTGのまとめ風に軽くまとめる（gpt-4o-mini）。
+function build_check_summary_review($uuid) {
+    $raw = meta_dir() . $uuid . '.whisper.json';
+    if (!is_file($raw)) return null;
+    $j = json_decode(@file_get_contents($raw), true);
+    $segs = is_array($j) && is_array($j['segments'] ?? null) ? $j['segments'] : [];
+    $text = '';
+    foreach ($segs as $s) { $t = trim((string)($s['text'] ?? '')); if ($t !== '') $text .= $t . ' '; }
+    $text = trim($text);
+    if ($text === '') return null;
+    list($code, $resp) = openai_chat([
+        'model'           => 'gpt-4o-mini',
+        'temperature'     => 0.2,
+        'response_format' => ['type' => 'json_object'],
+        'messages'        => [
+            ['role' => 'system', 'content' => 'これは論文の校正（添削）を口頭で述べた録音の文字起こしです。チェック者がどんな指摘・助言をしたかを、依頼者が後で見返せるように日本語でまとめてください。返答は valid JSON のみ（コードフェンス・markdown禁止）。キー:'
+                . ' "points"=指摘・助言の要点の配列（各要素は簡潔な1文。重要なものから最大8件程度。無ければ空配列）、'
+                . ' "overall"=全体のひとこと所感（2〜3文）。'
+                . ' 文字起こしに書かれていないことは足さないこと。相づち・雑談は省くこと。'],
+            ['role' => 'user',   'content' => mb_substr($text, 0, 24000)],
+        ],
+    ], 60);
+    if ($code < 200 || $code >= 300) return null;
+    $d = json_decode($resp, true);
+    $content = $d['choices'][0]['message']['content'] ?? '';
+    $parsed = json_decode($content, true);
+    if (!is_array($parsed)) return null;
+    $points = [];
+    foreach ((array)($parsed['points'] ?? []) as $p) {
+        $p = trim(preg_replace('/\s+/u', ' ', (string)$p));
+        if ($p !== '') $points[] = mb_substr($p, 0, 300);
+    }
+    $overall = trim((string)($parsed['overall'] ?? ''));
+    if (empty($points) && $overall === '') return null;
+    return ['points' => array_slice($points, 0, 12), 'overall' => mb_substr($overall, 0, 800)];
+}
+
 function sniff_pdf($tmpPath) {
     $fh = fopen($tmpPath, 'rb');
     if (!$fh) return false;
@@ -715,6 +754,26 @@ if ($method === 'POST') {
             exit;
         }
 
+        // ---- 1i) チェックのまとめ生成（{action:'check_summary', uuid, force?}）＝研究室ログイン限定 ----
+        //   録音の文字起こしから「何を指摘したか」を要点＋所感にまとめ、meta/{uuid}.summary.json にキャッシュ。
+        if (($input['action'] ?? '') === 'check_summary') {
+            $uuid = $input['uuid'] ?? '';
+            if (!is_valid_uuid($uuid)) json_error('Invalid uuid');
+            if (!is_file($targetDir . $uuid . '.pdf')) json_error('校正が見つかりません', 404);
+            $cacheFile = meta_dir() . $uuid . '.summary.json';
+            if (empty($input['force']) && is_file($cacheFile)) {
+                $cached = json_decode(@file_get_contents($cacheFile), true);
+                if (is_array($cached)) { echo json_encode(['status' => 'success', 'summary' => $cached, 'cached' => true], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); exit; }
+            }
+            $summary = build_check_summary_review($uuid);
+            if (!is_array($summary)) json_error('まとめを作れませんでした（先に「文字起こし」を実行してください。音声が無い校正ではまとめは作れません）', 422);
+            $summary['generated'] = gmdate('c');
+            $summary['by'] = $me['name'] ?? ($me['user'] ?? '');
+            meta_put($cacheFile, json_encode($summary, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            echo json_encode(['status' => 'success', 'summary' => $summary, 'cached' => false], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        }
+
         // ---- 1b) タイトル抽出（{action:'title', uuid, text}）----
         if (($input['action'] ?? '') === 'title') {
             $uuid = $input['uuid'] ?? '';
@@ -935,6 +994,25 @@ if ($method === 'GET' && ($_GET['action'] ?? '') === 'request_get') {
     exit;
 }
 
+// ---- GET: 自分が過去に出した依頼メッセージ（?action=my_request_messages）----
+//   再依頼（改訂版を別uuidで上げ直す）時に、前回どんな文面で頼んだかを見返せるようにする。
+//   文面のある依頼だけ・新しい順。依頼画面の折りたたみに出す。
+if ($method === 'GET' && ($_GET['action'] ?? '') === 'my_request_messages') {
+    $me = require_login();
+    $items = [];
+    foreach (list_requests_out($targetDir, $me) as $r) {
+        $msg = trim((string)($r['message'] ?? ''));
+        if ($msg === '') continue;
+        $items[] = [
+            'title'   => trim((string)($r['title'] ?? '')),
+            'message' => $msg,
+            'created' => $r['created'] ?? '',
+        ];
+    }
+    echo json_encode(['status' => 'success', 'items' => $items], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
 // ---- GET: 共有カード（?action=share_card&uuid=）----
 //   URLだけだと中身が分からないので、共有時にタイトル・著者・チェック者・録音の要約を添える。
 //   著者/要約はコストがあるので初回だけ生成して所有者metaにキャッシュ（以後は再課金なし）。
@@ -988,6 +1066,20 @@ if ($method === 'GET' && ($_GET['action'] ?? '') === 'ai_review') {
     if (is_file($cacheFile)) {
         $cached = json_decode(@file_get_contents($cacheFile), true);
         if (is_array($cached)) { echo json_encode(['status' => 'success', 'has' => true, 'review' => $cached], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); exit; }
+    }
+    echo json_encode(['status' => 'success', 'has' => false], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+// ---- GET: チェックのまとめのキャッシュを取得（?action=check_summary&uuid=）----
+if ($method === 'GET' && ($_GET['action'] ?? '') === 'check_summary') {
+    require_login();
+    $uuid = $_GET['uuid'] ?? '';
+    if (!is_valid_uuid($uuid)) json_error('Invalid uuid');
+    $cacheFile = meta_dir() . $uuid . '.summary.json';
+    if (is_file($cacheFile)) {
+        $cached = json_decode(@file_get_contents($cacheFile), true);
+        if (is_array($cached)) { echo json_encode(['status' => 'success', 'has' => true, 'summary' => $cached], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); exit; }
     }
     echo json_encode(['status' => 'success', 'has' => false], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
