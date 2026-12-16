@@ -370,15 +370,18 @@ export function loadTouchMode(){
   reflectTouchModeUI();
 }
 
+// タッチモードを設定して UI とlocalStorageを同期する（縦読みの切替ボタンからも使う）。
+export function setTouchMode(mode){
+  if (mode !== 'draw' && mode !== 'move' && mode !== 'auto') return;
+  appState.touchMode = mode;
+  localStorage.setItem('touchMode', mode);
+  reflectTouchModeUI();
+}
+
 export function bindTouchModeUI(){
-  const set = (mode) => {
-    appState.touchMode = mode;
-    localStorage.setItem('touchMode', mode);
-    reflectTouchModeUI();
-  };
-  document.getElementById('touchModeDraw')?.addEventListener('click', () => set('draw'));
-  document.getElementById('touchModeAuto')?.addEventListener('click', () => set('auto'));
-  document.getElementById('touchModeMove')?.addEventListener('click', () => set('move'));
+  document.getElementById('touchModeDraw')?.addEventListener('click', () => setTouchMode('draw'));
+  document.getElementById('touchModeAuto')?.addEventListener('click', () => setTouchMode('auto'));
+  document.getElementById('touchModeMove')?.addEventListener('click', () => setTouchMode('move'));
 }
 
 // スマホなら Pen/Touch/Mouse を隠して「移動/手書き」切替を出す。

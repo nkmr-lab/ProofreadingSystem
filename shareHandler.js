@@ -69,7 +69,8 @@ export async function openShareDialog(){
       </div>
       <textarea id="shareText" class="share-text" readonly rows="4"
         style="width:100%;box-sizing:border-box;resize:vertical;font:inherit;line-height:1.5;padding:8px;margin-bottom:8px;border:1px solid #ccc;border-radius:8px;white-space:pre-wrap;">${escapeHtml(shareUrl())}</textarea>
-      <div class="share-link">
+      <div class="share-link" style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button id="shareCopyText" class="btn">📋 コピー</button>
         <button id="shareCopy" class="btn btn--primary">${navigator.share ? '📤 内容ごと共有' : '📋 内容ごとコピー'}</button>
       </div>
       ${ownerSection}
@@ -78,6 +79,7 @@ export async function openShareDialog(){
   document.body.appendChild(backdrop);
   document.getElementById('shareClose').addEventListener('click', closeShareDialog);
   document.getElementById('shareCopy').addEventListener('click', copyOrShare);
+  document.getElementById('shareCopyText').addEventListener('click', copyText);
 
   loadShareCard();   // タイトル・著者・要約を取り寄せてプレビューに反映（非同期）
 
@@ -86,6 +88,22 @@ export async function openShareDialog(){
 
 export function closeShareDialog(){
   document.getElementById('shareBackdrop')?.remove();
+}
+
+// テキスト欄の内容をそのままクリップボードへ（選択不要の専用ボタン）。
+async function copyText(){
+  const ta = document.getElementById('shareText');
+  const text = (ta?.value ?? shareComposed.full);
+  const btn = document.getElementById('shareCopyText');
+  const flash = (msg) => { if (btn){ const o = btn.textContent; btn.textContent = msg; setTimeout(()=>{ btn.textContent = o; }, 1500); } };
+  try {
+    await navigator.clipboard.writeText(text);
+    flash('コピーしました');
+  } catch {
+    // クリップボードAPIが使えない環境：テキストを選択状態にして手動コピーを促す
+    if (ta){ ta.focus(); ta.select(); try { document.execCommand('copy'); flash('コピーしました'); return; } catch {} }
+    window.prompt('コピーしてください', text);
+  }
 }
 
 async function copyOrShare(){

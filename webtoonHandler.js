@@ -16,6 +16,7 @@ import { appState } from './appState.js';
 import { generateSVGPath } from './htmlHandler.js';
 import { calculateMedianPressure } from './subModule.js';
 import { updateButtons } from './UIHandler.js';
+import { setTouchMode } from './inputHandler.js';
 import {
   DrawingMode,
   getWidthFromPressure,
@@ -50,7 +51,8 @@ const state = {
   mode: 'check',           // 'check'=チェックして録る / 'play'=閲覧(視線追従オートスクロール再生)
   container: null,
   fab: null,
-  strips: [],              // { el, img, ink, p, col, px0, py0, colW, colH, scale, rendered }
+  sideBtn: null,           // 右端中央の手書き⇄スクロール切替ボタン
+  strips: [],            // { el, img, ink, p, col, px0, py0, colW, colH, scale, rendered }
   colCount: 2,             // 1 or 2
   stripW: 0,               // 短冊の表示幅(px)。広い画面では列が縦長すぎないよう上限で絞る
   io: null,                // IntersectionObserver（短冊を近づいたら描画）
@@ -87,6 +89,16 @@ function ensureStyle() {
   .wt-fab button{appearance:none; border:none; border-radius:18px; height:36px; padding:0 14px;
     font-size:14px; background:rgba(30,30,34,.82); color:#fff; box-shadow:0 2px 6px rgba(0,0,0,.3);}
   .wt-fab button:active{transform:translateY(1px);}
+  /* 右端中央の大きな「手書き⇄スクロール」切替（親指で頻繁に押せる位置） */
+  .wt-sidetoggle{position:fixed; right:10px; top:50%; transform:translateY(-50%); z-index:61;
+    width:68px; height:68px; border-radius:50%; appearance:none; border:none; cursor:pointer;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
+    font-size:12px; font-weight:600; color:#fff; box-shadow:0 3px 10px rgba(0,0,0,.35);
+    background:rgba(40,40,46,.88); line-height:1.15; -webkit-tap-highlight-color:transparent;}
+  .wt-sidetoggle .ic{font-size:24px;}
+  .wt-sidetoggle:active{transform:translateY(-50%) scale(.95);}
+  .wt-sidetoggle.is-draw{background:rgba(214,40,40,.92);}     /* 手書き中＝赤 */
+  .wt-sidetoggle.is-scroll{background:rgba(40,110,210,.92);}  /* スクロール中＝青 */
   `;
   const el = document.createElement('style');
   el.id = 'wt-style';
@@ -167,6 +179,7 @@ export function exitWebtoon() {
   clearStrips();
   if (state.container) state.container.style.display = 'none';
   if (state.fab) state.fab.style.display = 'none';
+  if (state.sideBtn) state.sideBtn.style.display = 'none';
 
   const pc = document.getElementById('pdf-container');
   if (pc) pc.style.display = '';
@@ -773,20 +786,59 @@ function applyPlaybackAtTime(timeMs, snap) {
 // 列数トグル（1列/2列）
 // ============================================================================
 function buildFab() {
-  if (state.fab) { state.fab.style.display = 'flex'; updateFabLabel(); return; }
-  const fab = document.createElement('div');
-  fab.className = 'wt-fab';
-  const cols = document.createElement('button');
-  cols.id = 'wtColsBtn';
-  cols.addEventListener('click', () => {
-    state.colCount = (state.colCount === 2) ? 1 : 2;
+  if (state.fab) { state.fab.style.display = 'flex'; updateFabLabel(); }
+  else {
+    const fab = document.createElement('div');
+    fab.className = 'wt-fab';
+    const cols = document.createElement('button');
+    cols.id = 'wtColsBtn';
+    cols.addEventListener('click', () => {
+      state.colCount = (state.colCount === 2) ? 1 : 2;
+      updateFabLabel();
+      buildStrips();
+    });
+    fab.appendChild(cols);
+    document.body.appendChild(fab);
+    state.fab = fab;
     updateFabLabel();
-    buildStrips();
-  });
-  fab.appendChild(cols);
-  document.body.appendChild(fab);
-  state.fab = fab;
-  updateFabLabel();
+  }
+  buildSideToggle();
+}
+
+// 右端中央の「手書き⇄スクロール」切替。スマホのチェックモードのときだけ出す
+// （PC/マウスは touchMode に左右されず常に描けるので不要／閲覧は描かない）。
+function buildSideToggle() {
+  const phone = document.body.classList.contains('is-phone');
+  if (state.mode !== 'check' || !phone) { if (state.sideBtn) state.sideBtn.style.display = 'none'; return; }
+  if (!state.sideBtn) {
+    const b = document.createElement('button');
+    b.className = 'wt-sidetoggle';
+    b.id = 'wtSideToggle';
+    b.addEventListener('click', () => {
+      // draw ⇄ move のトグル（auto は縦読みでは使わない）
+      const next = (appState.touchMode === 'draw') ? 'move' : 'draw';
+      setTouchMode(next);
+      syncTouchAction();
+      updateSideToggleLabel();
+    });
+    document.body.appendChild(b);
+    state.sideBtn = b;
+  }
+  state.sideBtn.style.display = 'flex';
+  updateSideToggleLabel();
+}
+
+function updateSideToggleLabel() {
+  const b = state.sideBtn;
+  if (!b) return;
+  const drawing = (appState.touchMode === 'draw');
+  // 今のモードを色と文字で示す（押すと反対へ切替）
+  b.classList.toggle('is-draw', drawing);
+  b.classList.toggle('is-scroll', !drawing);
+  b.innerHTML = drawing
+    ? '<span class="ic">✍️</span><span>手書き</span>'
+    : '<span class="ic">✋</span><span>スクロール</span>';
+  b.title = drawing ? '指で手書き中（押すとスクロールに切替）' : 'スクロール中（押すと手書きに切替）';
 }
 function updateFabLabel() {
   const b = document.getElementById('wtColsBtn');

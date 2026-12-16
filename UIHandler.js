@@ -171,6 +171,15 @@ export function updateButtons() {
     if (appState.webtoonActive) {
         setHidden('prev-page', true);
         setHidden('next-page', true);
+        // 縦読みチェック中は上の二次ボタンをあらかた畳む。
+        // 手書き⇄スクロールの切替は画面右端中央の大ボタン(wt-sidetoggle)に集約したので、
+        // ペン/指/マウス切替や移動/手書き/autoの行は不要。録音・戻す・描く/消す・退室だけ残す。
+        if (appState.isCheckerMode && document.body.classList.contains('is-phone')) {
+            setHidden('touchModeBox', true);
+            setHidden('inputModeBox', true);
+            setHidden('requestCurrent', true);
+            setHidden('downloadPdf', true);
+        }
     }
 
     // スマホのチェック中はツールバーを畳み、録音ボタンが折り返しで隠れないように二次ボタンを隠す。
