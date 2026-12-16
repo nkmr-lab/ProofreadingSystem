@@ -59,7 +59,7 @@ const state = {
   undoStack: [],           // webtoonで描いた {p,id} の履歴（戻す用）
   lastLoggedPage: null,
   lastViewLogAt: 0,
-  lastFocus: null,
+  lastFocusSig: null,
   lastFocusLogAt: 0,
   lastPlayTimeMs: 0,
   resizeTimer: null,
@@ -125,7 +125,7 @@ export function enterWebtoon() {
   state.mode = appState.isCheckerMode ? 'check' : 'play';
   appState.webtoonActive = true;
   state.lastLoggedPage = null;   // 記録の重複抑制をリセット
-  state.lastFocus = null;
+  state.lastFocusSig = null;
   state.lastFocusLogAt = 0;
   try { updateButtons(); } catch {}   // ＜前/次＞ を隠す等、ツールバーを縦読み用に
   positionContainer();
@@ -143,7 +143,7 @@ export function enterWebtoon() {
 
   // 閲覧(再生)モード：通常ビューの音声同期を外し、縦読みの視線追従再生に切替える。
   if (state.mode === 'play') {
-    try { setFocusBox(null); } catch {}   // 通常ビューの赤枠が残らないよう消す
+    try { setFocusBox(null); } catch {}   // 通常ビューの緑枠が残らないよう消す
     const audio = document.getElementById('audioPlayer');
     if (audio) { detachAudioSync(audio); attachWebtoonPlayback(audio); }
   }
@@ -615,14 +615,16 @@ function onScroll() {
   if (now - state.lastViewLogAt < SCROLL_THROTTLE_MS) return;
   state.lastViewLogAt = now;
 
-  // 最前面（ビューポート中央に最も近い）短冊を探す
+  // 画面内の短冊を全部拾い、ビューポート中央に最も近いものを「最前面」とする
   const c = state.container;
   const cr = c.getBoundingClientRect();
   const midY = cr.top + cr.height / 2;
+  const visible = [];   // {strip, r}
   let best = null, bestDist = Infinity;
   for (const strip of state.strips) {
     const r = strip.el.getBoundingClientRect();
     if (r.bottom < cr.top || r.top > cr.bottom) continue;  // 画面外
+    visible.push({ strip, r });
     const sc = r.top + r.height / 2;
     const dist = Math.abs(sc - midY);
     if (dist < bestDist) { bestDist = dist; best = strip; }
@@ -639,24 +641,34 @@ function onScroll() {
   }
 
   // 視線枠(focus)：見ていた「列＋縦の帯」をページ正規化で記録。
-  // ★viewではなくfocus＝再生側はズームせず赤枠で見せる（ブルブル震え対策）。
+  // ★viewではなくfocus＝再生側はズームせず緑枠で見せる（ブルブル震え対策）。
+  // ★最前面と同じページで画面に入っている短冊ごとに矩形を作る＝左右の段をまたぐと2枚。
+  //   （ページをまたぐ場合は最前面ページのぶんだけ＝page-matagiは割り切り。）
   //   変化があるとき＆150ms間隔でだけ記録して、イベント数を抑える。
   const pageW = best.colW * state.colCount;   // 元ページ幅（2列なら colW×2）
   const pageH = best.colH;
-  const br = best.el.getBoundingClientRect();
-  const visTopFrac = Math.min(1, Math.max(0, (cr.top - br.top) / br.height));
-  const visBotFrac = Math.min(1, Math.max(0, (cr.bottom - br.top) / br.height));
-  const v = {
-    nx: best.px0 / pageW,
-    nw: best.colW / pageW,
-    ny: (best.py0 + visTopFrac * best.colH) / pageH,
-    nh: Math.max(0.02, (visBotFrac - visTopFrac) * best.colH / pageH),
-  };
-  const lf = state.lastFocus;
-  const changed = !lf || lf.p !== best.p || Math.abs(lf.ny - v.ny) > 0.008 || Math.abs(lf.nw - v.nw) > 0.01;
-  if (changed && (now - (state.lastFocusLogAt || 0) >= 150)) {
-    logFocus(best.p, v);
-    state.lastFocus = { p: best.p, ny: v.ny, nw: v.nw };
+  const rects = [];
+  for (const { strip, r } of visible) {
+    if (strip.p !== best.p) continue;   // 同一ページの列だけ（左右段またぎを拾う）
+    const visTopFrac = Math.min(1, Math.max(0, (cr.top - r.top) / r.height));
+    const visBotFrac = Math.min(1, Math.max(0, (cr.bottom - r.top) / r.height));
+    rects.push({
+      nx: strip.px0 / pageW,
+      nw: strip.colW / pageW,
+      ny: (strip.py0 + visTopFrac * strip.colH) / pageH,
+      nh: Math.max(0.02, (visBotFrac - visTopFrac) * strip.colH / pageH),
+    });
+  }
+  if (rects.length === 0) return;
+
+  // 左列→右列の順に並べる（枠の対応を安定させる）
+  rects.sort((a, b) => a.nx - b.nx);
+  const sig = best.p + '|' + rects
+    .map(v => v.nx.toFixed(2) + ',' + v.ny.toFixed(3) + ',' + v.nw.toFixed(2) + ',' + v.nh.toFixed(3))
+    .join(';');
+  if (sig !== state.lastFocusSig && (now - (state.lastFocusLogAt || 0) >= 150)) {
+    logFocus(best.p, rects);
+    state.lastFocusSig = sig;
     state.lastFocusLogAt = now;
   }
 }
@@ -700,15 +712,23 @@ function applyPlaybackAtTime(timeMs, snap) {
   if (!state.active || state.mode !== 'play' || !state.container || state.strips.length === 0) return;
   state.lastPlayTimeMs = timeMs;
 
-  // 1) 視線追従オートスクロール：focus の列＋縦帯の中心を画面中央へ寄せる
+  // 1) 視線追従オートスクロール：focus の各矩形（左右段またぎなら2枚）の帯中心を平均し、
+  //    その位置を画面中央へ寄せる。
   const f = computeFocusAt(timeMs);
-  if (f && f.v) {
-    const col = (f.v.nx >= 0.25) ? 1 : 0;     // nx≈0.5→右列 / ≈0→左列
-    const strip = state.strips.find(s => s.p === f.page && s.col === col)
-               || state.strips.find(s => s.p === f.page);
-    if (strip && strip.el.offsetHeight) {
-      const bandCenter = f.v.ny + f.v.nh / 2;
-      const target = strip.el.offsetTop + bandCenter * strip.el.offsetHeight - state.container.clientHeight / 2;
+  if (f && f.rects && f.rects.length) {
+    let sum = 0, cnt = 0;
+    for (const v of f.rects) {
+      const col = (v.nx >= 0.25) ? 1 : 0;     // nx≈0.5→右列 / ≈0→左列
+      const strip = state.strips.find(s => s.p === f.page && s.col === col)
+                 || state.strips.find(s => s.p === f.page);
+      if (strip && strip.el.offsetHeight) {
+        const bandCenter = v.ny + v.nh / 2;
+        sum += strip.el.offsetTop + bandCenter * strip.el.offsetHeight;
+        cnt++;
+      }
+    }
+    if (cnt) {
+      const target = sum / cnt - state.container.clientHeight / 2;
       const cur = state.container.scrollTop;
       const next = snap ? target : (cur + (target - cur) * 0.3);   // 再生中はイージング、シーク/初期は即
       state.container.scrollTop = Math.max(0, next);

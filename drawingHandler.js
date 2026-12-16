@@ -388,28 +388,39 @@ function createPathElement(stroke, _scale) {
   return pathElement;
 }
 
-// ===== 視線枠（縦読み録音の「見ていた場所」をページ再生に赤枠で重ねる）=====
+// ===== 視線枠（縦読み録音の「見ていた場所」をページ再生に緑枠で重ねる）=====
 // pdfSVG の画面上の矩形(getBoundingClientRect=拡大/移動も反映)に対して、ページ正規化矩形
-// {nx,ny,nw,nh} を画面座標に写し、固定配置の赤枠DIVを置く。CSSトランジションで滑らかに移動。
-let focusBoxEl = null;
-export function setFocusBox(v) {
-  if (!v) { if (focusBoxEl) focusBoxEl.style.display = 'none'; return; }
+// {nx,ny,nw,nh} を画面座標に写し、固定配置の緑枠DIVを置く。CSSトランジションで滑らかに移動。
+//   - 色は緑：チェックの書き込み(赤)と見分けるため。
+//   - 引数は矩形の配列（単一オブジェクトも可／後方互換）。左右の段をまたぐと2枚出る。
+let focusBoxPool = [];
+export function setFocusBox(rects) {
   if (!pdfSVG) return;
-  if (!focusBoxEl) {
-    focusBoxEl = document.createElement('div');
-    focusBoxEl.id = 'wtFocusBox';
-    focusBoxEl.style.cssText = 'position:fixed;pointer-events:none;z-index:30;box-sizing:border-box;'
-      + 'border:2px solid rgba(230,0,0,.85);background:rgba(255,40,40,.07);border-radius:3px;'
+  if (!rects) rects = [];
+  else if (!Array.isArray(rects)) rects = [rects];   // 後方互換：単一の {nx,ny,nw,nh}
+
+  // 足りない枠を補充
+  while (focusBoxPool.length < rects.length) {
+    const el = document.createElement('div');
+    el.className = 'wt-focus-box';
+    el.style.cssText = 'position:fixed;pointer-events:none;z-index:30;box-sizing:border-box;'
+      + 'border:2px solid rgba(0,165,70,.9);background:rgba(0,200,90,.08);border-radius:3px;'
       + 'transition:left .16s linear,top .16s linear,width .16s linear,height .16s linear;display:none;';
-    document.body.appendChild(focusBoxEl);
+    document.body.appendChild(el);
+    focusBoxPool.push(el);
   }
-  const r = pdfSVG.getBoundingClientRect();
-  if (!r.width || !r.height) { focusBoxEl.style.display = 'none'; return; }
-  focusBoxEl.style.left = (r.left + v.nx * r.width) + 'px';
-  focusBoxEl.style.top = (r.top + v.ny * r.height) + 'px';
-  focusBoxEl.style.width = (v.nw * r.width) + 'px';
-  focusBoxEl.style.height = (v.nh * r.height) + 'px';
-  focusBoxEl.style.display = '';
+
+  const r = rects.length ? pdfSVG.getBoundingClientRect() : null;
+  for (let i = 0; i < focusBoxPool.length; i++) {
+    const el = focusBoxPool[i];
+    const v = rects[i];
+    if (!v || !r || !r.width || !r.height) { el.style.display = 'none'; continue; }
+    el.style.left = (r.left + v.nx * r.width) + 'px';
+    el.style.top = (r.top + v.ny * r.height) + 'px';
+    el.style.width = (v.nw * r.width) + 'px';
+    el.style.height = (v.nh * r.height) + 'px';
+    el.style.display = '';
+  }
 }
 
 export function getWidthFromPressure(_pressure, _scaleFactor) {

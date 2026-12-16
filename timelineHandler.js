@@ -71,7 +71,7 @@ export function loadTimelinePayload(payload) {
   baseTs = startEv?.baseTs ?? null;
 
   lastApplied = { page: null, visibleHash: null, partialLen: null };
-  try { setFocusBox(null); } catch {}   // 前の再生の赤枠を消す
+  try { setFocusBox(null); } catch {}   // 前の再生の緑枠を消す
 }
 
 // ===== logging API =====
@@ -93,26 +93,31 @@ export function logEraseStrokes(pageNum, strokeIds) {
   events.push({ t: nowMsFromStart(), type: 'erase', page: pageNum, ids: strokeIds });
 }
 
-// 縦読みの「見ていた場所」記録。view同様の正規化矩形だが type=focus（ズームさせず赤枠で見せる）。
-export function logFocus(pageNum, v) {
-  if (!recording || suppressLogging || !v) return;
-  events.push({
-    t: nowMsFromStart(), type: 'focus', page: pageNum,
-    v: {
-      nx: +v.nx.toFixed(4), ny: +v.ny.toFixed(4),
-      nw: +v.nw.toFixed(4), nh: +v.nh.toFixed(4),
-    },
-  });
+// 縦読みの「見ていた場所」記録。view同様の正規化矩形だが type=focus（ズームさせず緑枠で見せる）。
+// rects は矩形の配列：左右の段をまたいで見ているときは2枚（同一ページの左列/右列）記録する。
+// 単一オブジェクトを渡しても配列化して受ける（後方互換）。
+export function logFocus(pageNum, rects) {
+  if (!recording || suppressLogging || !rects) return;
+  const arr = Array.isArray(rects) ? rects : [rects];
+  const clean = arr.filter(Boolean).map(v => ({
+    nx: +v.nx.toFixed(4), ny: +v.ny.toFixed(4),
+    nw: +v.nw.toFixed(4), nh: +v.nh.toFixed(4),
+  }));
+  if (clean.length === 0) return;
+  events.push({ t: nowMsFromStart(), type: 'focus', page: pageNum, rects: clean });
 }
 
-// timeMs 時点で最後に記録された focus（{page,v}）。無ければ null。
+// timeMs 時点で最後に記録された focus（{page, rects:[...]}）。無ければ null。
+// 旧形式（単一 v）も rects:[v] として読む。
 export function computeFocusAt(timeMs) {
   let f = null;
   if (!events) return null;
   for (const ev of events) {
     if (!ev) continue;
     if (ev.t > timeMs) break;
-    if (ev.type === 'focus' && ev.v) f = { page: ev.page, v: ev.v };
+    if (ev.type !== 'focus') continue;
+    if (Array.isArray(ev.rects) && ev.rects.length) f = { page: ev.page, rects: ev.rects };
+    else if (ev.v) f = { page: ev.page, rects: [ev.v] };
   }
   return f;
 }
@@ -292,10 +297,16 @@ export async function applyAtTimeMs(timeMs) {
 
   const page = computePageAt(timeMs);
 
-  // 視線枠（縦読み録音のみ。現在ページに focus があれば赤枠表示、無ければ隠す）。
+  // 視線枠（縦読み録音のみ。現在ページに focus があれば緑枠表示、無ければ隠す）。
+  // 左右の段をまたぐと複数枚になるので rects(配列)で渡す。
   // 早期returnより前に毎フレーム更新する（手書き/表示が不変でも枠は動くため）。
   const _focus = computeFocusAt(timeMs);
-  setFocusBox(_focus && _focus.page === page ? _focus.v : null);
+  setFocusBox(_focus && _focus.page === page ? _focus.rects : null);
+
+  // focus録音（＝縦読みで録ったもの）はズームさせず緑枠で見せる方式。
+  // view を適用するとページ送りのたびに倍率がスナップして「勝手に拡大」するので、
+  // focus があるデータでは view 適用を止める。
+  const focusMode = hasFocusEvents();
 
   const { strokes, visibleHash, partialLen } = buildStrokesForTime(page, timeMs);
   const view = computeViewAt(timeMs, page);
@@ -322,7 +333,8 @@ export async function applyAtTimeMs(timeMs) {
     }
     // 記録された表示範囲が変わった時だけ寄せる（間は見る人が自由にピンチ可）。
     // 記録時にピンチ途中も逐次記録しているので、スナップでも動きは滑らかに再現される。
-    if (!viewSame) {
+    // ただし focus録音(縦読み)ではズームせず緑枠だけで見せる＝view適用はしない。
+    if (!viewSame && !focusMode) {
       applyNormalizedView(view, false);
     }
   } finally {
