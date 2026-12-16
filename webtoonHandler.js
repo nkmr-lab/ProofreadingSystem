@@ -59,6 +59,9 @@ const state = {
   pageRenderPromises: new Map(), // p -> Promise（1ページを2列で1回だけ描く）
   objectUrls: new Set(),
   draw: null,              // 進行中のストローク
+  touches: new Map(),      // 接地中の指 pointerId -> {x,y}（本数判定＝2本指スクロール用）
+  twoFinger: null,         // 手書きモード中の2本指スクロール状態 {midY, lastT, vy}
+  inertiaRAF: 0,           // 2本指スクロールの慣性アニメ
   undoStack: [],           // webtoonで描いた {p,id} の履歴（戻す用）
   lastLoggedPage: null,
   lastViewLogAt: 0,
@@ -78,7 +81,8 @@ function ensureStyle() {
   if (document.getElementById('wt-style')) return;
   const css = `
   .wt-container{position:fixed; overflow-y:auto; overflow-x:hidden; background:#ececed;
-    -webkit-overflow-scrolling:touch; touch-action:pan-y; z-index:40; padding:8px 0 20vh;}
+    -webkit-overflow-scrolling:touch; touch-action:pan-y; overscroll-behavior:contain;
+    z-index:40; padding:8px 0 20vh;}
   .wt-strip{position:relative; width:100%; margin:0 auto 8px; background:#fff;
     box-shadow:0 1px 4px rgba(0,0,0,.18);}
   .wt-strip .wt-ph{position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
@@ -140,6 +144,9 @@ export function enterWebtoon() {
   state.lastLoggedPage = null;   // 記録の重複抑制をリセット
   state.lastFocusSig = null;
   state.lastFocusLogAt = 0;
+  state.touches.clear();
+  state.twoFinger = null;
+  stopInertia();
   try { updateButtons(); } catch {}   // ＜前/次＞ を隠す等、ツールバーを縦読み用に
   positionContainer();
   // 通常ビューを隠す（pdfSVG はそのまま＝状態保持）
@@ -169,6 +176,10 @@ export function exitWebtoon() {
   state.active = false;
   appState.webtoonActive = false;
 
+  state.touches.clear();
+  state.twoFinger = null;
+  stopInertia();
+  cancelLiveDraw();
   window.removeEventListener('resize', onResize);
 
   // 閲覧(再生)モードを抜けるときは、縦読み再生を外して通常ビューの音声同期へ戻す。
@@ -516,6 +527,92 @@ function pageCoord(strip, clientX, clientY) {
   return { x: strip.px0 + fx * strip.colW, y: strip.py0 + fy * strip.colH };
 }
 
+// 手書きモード（指で描く設定）が有効か＝このとき touch-action:none でネイティブ
+// スクロールが止まるので、2本指スクロールを自前で用意する必要がある。
+function touchDrawOn() {
+  return state.mode === 'check' && !appState.isPaused
+    && !!appState.inputMode.touch && !appState.penOnly
+    && appState.touchMode === 'draw';
+}
+
+// いま接地している指のうち先頭2本の座標
+function firstTwoTouches() {
+  const out = [];
+  for (const v of state.touches.values()) { out.push(v); if (out.length === 2) break; }
+  return out;
+}
+function twoFingerMidY() {
+  const t = firstTwoTouches();
+  if (t.length < 2) return null;
+  return (t[0].y + t[1].y) / 2;
+}
+
+// 描きかけ（live）を確定せず破棄する（2本指に移行した／退室した等）
+function cancelLiveDraw() {
+  const d = state.draw;
+  if (!d) return;
+  try { if (d.live && d.live.parentNode) d.live.parentNode.removeChild(d.live); } catch {}
+  try { state.container.releasePointerCapture(d.pointerId); } catch {}
+  state.draw = null;
+}
+
+function beginTwoFinger() {
+  const midY = twoFingerMidY();
+  if (midY == null) return;
+  state.twoFinger = { lastY: midY, lastT: performance.now(), vy: 0 };
+}
+// 指が1本抜けて再び2本になった等で基準がズレないよう、現在位置に貼り直す
+function resetTwoFingerAnchor() {
+  const midY = twoFingerMidY();
+  if (midY == null) return;
+  state.twoFinger.lastY = midY;
+  state.twoFinger.lastT = performance.now();
+  state.twoFinger.vy = 0;
+}
+function updateTwoFinger() {
+  const tf = state.twoFinger;
+  if (!tf) return;
+  const midY = twoFingerMidY();
+  if (midY == null) return;
+  const now = performance.now();
+  const dy = midY - tf.lastY;                 // 指が上へ動けば dy<0 → 下へスクロール
+  scrollBy(-dy);
+  const dt = Math.max(1, now - tf.lastT);
+  tf.vy = -dy / dt;                           // px/ms（慣性用）
+  tf.lastY = midY;
+  tf.lastT = now;
+}
+function endTwoFinger() {
+  const tf = state.twoFinger;
+  state.twoFinger = null;
+  if (!tf) return;
+  startInertia(tf.vy);
+}
+function scrollBy(dy) {
+  const c = state.container;
+  if (!c) return;
+  const max = c.scrollHeight - c.clientHeight;
+  c.scrollTop = Math.max(0, Math.min(max, c.scrollTop + dy));
+}
+function stopInertia() {
+  if (state.inertiaRAF) { cancelAnimationFrame(state.inertiaRAF); state.inertiaRAF = 0; }
+}
+function startInertia(vy) {
+  stopInertia();
+  if (!Number.isFinite(vy) || Math.abs(vy) < 0.05) return;   // ほぼ停止ならやらない
+  let v = vy, last = performance.now();
+  const step = () => {
+    if (!state.active || state.twoFinger || !touchDrawOn()) { state.inertiaRAF = 0; return; }
+    const now = performance.now();
+    const dt = now - last; last = now;
+    scrollBy(v * dt);
+    v *= Math.pow(0.95, dt / 16);              // 時間に依らず減衰
+    if (Math.abs(v) < 0.02) { state.inertiaRAF = 0; return; }
+    state.inertiaRAF = requestAnimationFrame(step);
+  };
+  state.inertiaRAF = requestAnimationFrame(step);
+}
+
 function attachPointerHandlers(c) {
   c.addEventListener('pointerdown', onDown, { passive: false });
   c.addEventListener('pointermove', onMove, { passive: false });
@@ -526,6 +623,22 @@ function attachPointerHandlers(c) {
 function onDown(e) {
   if (!state.active) return;
   if (e.pointerType === 'pen') appState.penActiveUntil = performance.now() + 800;
+
+  // 指の本数を追う。手書きモード(touch-action:none)では2本指=自前スクロール。
+  if (e.pointerType === 'touch') {
+    state.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    stopInertia();
+    if (touchDrawOn()) {
+      if (state.twoFinger) { e.preventDefault(); return; }           // 既に2本指中（3本目など）
+      if (state.touches.size >= 2) {                                 // 2本目が触れた＝スクロールへ
+        cancelLiveDraw();                                            // 描きかけは捨てる
+        beginTwoFinger();
+        e.preventDefault();
+        return;
+      }
+    }
+  }
+
   if (!shouldDraw(e)) return;   // スクロールに任せる
 
   const strip = stripFromPoint(e.clientX, e.clientY);
@@ -556,6 +669,11 @@ function onDown(e) {
 }
 
 function onMove(e) {
+  if (e.pointerType === 'touch' && state.touches.has(e.pointerId)) {
+    state.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+  if (state.twoFinger) { e.preventDefault(); updateTwoFinger(); return; }
+
   const d = state.draw;
   if (!d || e.pointerId !== d.pointerId) return;
   e.preventDefault();
@@ -584,6 +702,16 @@ function updateLive() {
 }
 
 function onUp(e) {
+  if (e.pointerType === 'touch') state.touches.delete(e.pointerId);
+
+  // 2本指スクロール中の指離し：2本未満になったら慣性へ、まだ残るなら基準を貼り直す
+  if (state.twoFinger) {
+    e.preventDefault();
+    if (state.touches.size < 2) endTwoFinger();
+    else resetTwoFingerAnchor();
+    return;
+  }
+
   const d = state.draw;
   if (!d || e.pointerId !== d.pointerId) return;
   e.preventDefault();
@@ -833,7 +961,9 @@ function updateSideToggleLabel() {
   b.innerHTML = drawing
     ? '<span class="ic">✍️</span><span>手書き</span>'
     : '<span class="ic">✋</span><span>スクロール</span>';
-  b.title = drawing ? '指で手書き中（押すとスクロールに切替）' : 'スクロール中（押すと手書きに切替）';
+  b.title = drawing
+    ? '手書き中：1本指で描く／2本指で縦スクロール（押すとスクロールに切替）'
+    : 'スクロール中（押すと手書きに切替）';
 }
 
 // main.js から1回だけ配線
