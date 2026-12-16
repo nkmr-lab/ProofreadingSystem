@@ -55,6 +55,7 @@ const state = {
   strips: [],            // { el, img, ink, p, col, px0, py0, colW, colH, scale, rendered }
   colCount: 2,             // 1 or 2
   stripW: 0,               // 短冊の表示幅(px)。広い画面では列が縦長すぎないよう上限で絞る
+  builtPortraitW: null,    // 短冊を組んだときの「縦向きの幅」= min(w,h)。回転だけの再構築を避ける判定用
   io: null,                // IntersectionObserver（短冊を近づいたら描画）
   pageRenderPromises: new Map(), // p -> Promise（1ページを2列で1回だけ描く）
   objectUrls: new Set(),
@@ -259,8 +260,12 @@ function onResize() {
   if (!state.active) return;
   clearTimeout(state.resizeTimer);
   state.resizeTimer = setTimeout(() => {
-    positionContainer();
-    buildStrips();   // 幅が変わるので短冊を作り直す
+    positionContainer();   // コンテナは実ビューポートに合わせる（横向きでも全面）
+    // スマホで縦向きの幅が変わっていない＝ただの回転なら、短冊は作り直さない
+    // （列幅・文字サイズを保ち、回転でのレイアウト崩れ・重い再描画を防ぐ）。
+    const phone = document.body.classList.contains('is-phone');
+    if (phone && state.builtPortraitW === portraitWidth()) return;
+    buildStrips();   // 幅が実際に変わったときだけ作り直す
   }, 200);
 }
 
@@ -271,19 +276,26 @@ function onResize() {
 // 広いブラウザでは全幅にすると1列が画面の何倍も縦長になるため、
 // 「1短冊の高さが画面高の MAX_STRIP_VH 倍」を超えないよう幅を絞り、中央に置く。
 const MAX_STRIP_VH = 1.5;
+// スマホでは端末の「短い辺＝縦向きの幅」を読み幅の基準にする。
+// こうすると横向きになっても列幅・文字サイズが変わらず、回転でレイアウトが崩れない
+// （横向き時は縦長の列が中央に寄り、左右に余白が出るだけ＝描画座標も壊れない）。
+function portraitWidth() { return Math.min(window.innerWidth, window.innerHeight); }
 async function computeStripWidth() {
   const c = state.container;
-  const avail = c.clientWidth || window.innerWidth;
+  const phone = document.body.classList.contains('is-phone');
+  const avail = phone ? portraitWidth() : (c.clientWidth || window.innerWidth);
+  // 高さ上限の基準も縦向きの高さ（長い辺）にして、横向きの短い高さで幅が縮まないようにする
+  const vhBasis = phone ? Math.max(window.innerWidth, window.innerHeight) : window.innerHeight;
   let stripW = avail;
   try {
     const first = await pdfDoc.getPage(1);
     const v0 = first.getViewport({ scale: 1 });
     const colW0 = (state.colCount === 2) ? v0.width / 2 : v0.width;
     const colAspect = colW0 / v0.height;            // 1列の 幅/高さ（縦長ほど小さい）
-    const maxH = window.innerHeight * MAX_STRIP_VH;  // 1短冊の高さ上限
+    const maxH = vhBasis * MAX_STRIP_VH;             // 1短冊の高さ上限
     const fullH = stripW / colAspect;                // 全幅にしたときの高さ
     if (fullH > maxH) stripW = Math.round(maxH * colAspect);
-    stripW = Math.max(240, Math.min(stripW, avail)); // 下限240px・コンテナ幅は超えない
+    stripW = Math.max(240, Math.min(stripW, avail)); // 下限240px・基準幅は超えない
   } catch {}
   return stripW;
 }
@@ -296,6 +308,7 @@ async function buildStrips() {
   const n = pdfDoc.numPages;
   const stripW = await computeStripWidth();
   state.stripW = stripW;
+  state.builtPortraitW = portraitWidth();   // この幅で組んだ＝回転だけなら作り直さない
 
   for (let p = 1; p <= n; p++) {
     let page;
