@@ -1,7 +1,8 @@
 // storageHandler.js
 import { updateButtons } from './UIHandler.js';
 import { buildTimelinePayload, loadTimelinePayload, attachAudioSync, applyAtTimeMs, hasFocusEvents } from './timelineHandler.js';
-import { getUploadedPDFFile, setUploadedPDFFile, loadPDF, loadAnnotations } from './pdfHandler.js';
+import { getUploadedPDFFile, setUploadedPDFFile, loadPDF, loadAnnotations, pdfDoc } from './pdfHandler.js';
+import { enterWebtoon, isWebtoonActive } from './webtoonHandler.js';
 import { setAudioSourceOrFallback, setupCleanAudioToggle } from './audioHandler.js';
 import { loadSilenceProfile, attachSilenceSkip } from './silenceHandler.js';
 import { loadTranscript } from './transcriptHandler.js';
@@ -82,10 +83,24 @@ export async function loadDataFromServer(_uuid){
       loadReview(_uuid);
 
       updateButtons();
+
+      // 縦読みで録られた校正は、閲覧も縦読みをデフォルトにする（チェック時と同じ見え方で読める）。
+      // PDF読込は非同期なので pdfDoc が用意できてから入る。トグルでページ表示へ戻せる。
+      if (appState.hasWebtoon) autoEnterWebtoonWhenReady();
   })
   .catch((error) => {
       console.error('Error:', error);
   });
+}
+
+// 縦読みで録られた校正の閲覧時に、PDFが用意でき次第スクロール再生へ入る。
+async function autoEnterWebtoonWhenReady() {
+  for (let i = 0; i < 100 && !pdfDoc; i++) {
+    await new Promise(r => setTimeout(r, 100));   // pdfDoc 準備待ち（最大10秒）
+  }
+  if (pdfDoc && appState.hasWebtoon && !isWebtoonActive()) {
+    try { enterWebtoon(); } catch (e) { console.warn('auto webtoon failed', e); }
+  }
 }
 
 // 校正の削除（作成者のみ。サーバ側でも権限チェック）。
