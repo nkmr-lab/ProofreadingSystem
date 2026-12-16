@@ -366,6 +366,28 @@ body.is-phone .view-fabs{
   flex-direction:column; align-items:flex-end;
 }
 
+/* ===== スマホ縦読みチェック中（body.wt-check-phone）：ツールバーをアイコン化＋時間フロート ===== */
+/* 描く/消す・一時停止・📄ページ は文字を隠してアイコンだけ表示（data属性で現在状態を出し分け） */
+body.wt-check-phone #drawing-mode .btnlabel,
+body.wt-check-phone #recordPause .btnlabel,
+body.wt-check-phone #webtoonToggle .btnlabel{ display:none; }
+body.wt-check-phone #drawing-mode::before,
+body.wt-check-phone #recordPause::before,
+body.wt-check-phone #webtoonToggle::before{ font-size:20px; line-height:1; }
+body.wt-check-phone #drawing-mode[data-mode="draw"]::before{ content:"✏️"; }
+body.wt-check-phone #drawing-mode[data-mode="erase"]::before{ content:"🧹"; }
+body.wt-check-phone #recordPause[data-paused="0"]::before{ content:"⏸"; }
+body.wt-check-phone #recordPause[data-paused="1"]::before{ content:"▶"; }
+body.wt-check-phone #webtoonToggle::before{ content:"📄"; }   /* 縦読み中＝押すとページ表示へ */
+
+/* 録音経過時間を画面右下にフロート（旧 2列⇄1列 ボタンの跡地） */
+body.wt-check-phone #recTimer{
+  position:fixed; right:12px; bottom:14px; z-index:60;
+  background:rgba(30,30,34,.82); color:#fff; padding:4px 12px; border-radius:14px;
+  font-variant-numeric:tabular-nums; font-size:15px; font-weight:600;
+  box-shadow:0 2px 6px rgba(0,0,0,.3);
+}
+
 /* ===== 静的モード：ページ一覧（書き込み込みサムネ） ===== */
 #staticPanel{
   position:fixed; top:52px; right:0; bottom:0; width:192px; z-index:55;

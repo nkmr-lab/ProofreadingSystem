@@ -179,6 +179,8 @@ export function updateButtons() {
             setHidden('inputModeBox', true);
             setHidden('requestCurrent', true);
             setHidden('downloadPdf', true);
+            setHidden('userMenu', true);     // 自分のアイコンは不要
+            setHidden('homeButton', true);   // 縦読み中はホームへ戻る導線も畳む（📄ページで通常表示→🏚️）
         }
     }
 
@@ -235,12 +237,15 @@ export function toggleDrawingMode() {
     appState.drawingMode = DrawingMode.next(appState.drawingMode);
 
     const btn = document.getElementById('drawing-mode');
+    const label = btn.querySelector('.btnlabel') || btn;   // 縦読み時はCSSでアイコン表示(data-mode)
     if(appState.drawingMode === DrawingMode.DRAWING){
-        btn.innerText = "[描く] 消す";
+        label.innerText = "[描く] 消す";
+        btn.dataset.mode = 'draw';
         btn.classList.add('is-drawing');
         btn.classList.remove('is-erasing');
     } else if(appState.drawingMode === DrawingMode.ERASING){
-        btn.innerText = "描く [消す]";
+        label.innerText = "描く [消す]";
+        btn.dataset.mode = 'erase';
         btn.classList.add('is-erasing');
         btn.classList.remove('is-drawing');
     }

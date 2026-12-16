@@ -57,9 +57,9 @@ $logoutUrl = nkmrauth_logout_url();
 <button id="prev-page" class="btn btn--neutral" disabled>＜前</button>
 <button id="next-page" class="btn btn--neutral" disabled>次＞</button>
 
-<button id="drawing-mode" class="btn btn--neutral" disabled>[描く] 消す</button>
+<button id="drawing-mode" class="btn btn--neutral" data-mode="draw" disabled><span class="btnlabel">[描く] 消す</span></button>
 <button id="undo" class="btn btn--neutral" title="戻す（元に戻す）" aria-label="戻す" disabled>↩️</button>
-<button id="webtoonToggle" class="btn btn--neutral" title="スマホ向け縦読み（ウェブトゥーン）に切替" style="display:none;">📜 縦読み</button>
+<button id="webtoonToggle" class="btn btn--neutral" title="スマホ向け縦読み（ウェブトゥーン）に切替" style="display:none;"><span class="btnlabel">📜 縦読み</span></button>
 
 <div id="pdfControls">
 <button id="file-select-button" class="btn btn--primary">PDF読込</button>
@@ -88,7 +88,7 @@ $logoutUrl = nkmrauth_logout_url();
 
 <button id="recordLocal" class="btn btn--success" disabled>● ローカル録音</button>
 <button id="recordServer" class="btn btn--record" disabled>● サーバー録音</button>
-<button id="recordPause" class="btn btn--neutral" disabled>⏸ 一時停止</button>
+<button id="recordPause" class="btn btn--neutral" data-paused="0" disabled><span class="btnlabel">⏸ 一時停止</span></button>
 <button id="recordStop" class="btn btn--danger" disabled>■ 録音終了</button>
 
 <?php if ($me):

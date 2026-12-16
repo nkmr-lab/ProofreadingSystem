@@ -109,7 +109,11 @@ export function togglePauseRecording(){
     resumeTimeline();
   }
   const btn = document.getElementById('recordPause');
-  if (btn) btn.textContent = appState.isPaused ? '▶ 再開' : '⏸ 一時停止';
+  if (btn) {
+    const lb = btn.querySelector('.btnlabel') || btn;   // 縦読み時はCSSでアイコン表示(data-paused)
+    lb.textContent = appState.isPaused ? '▶ 再開' : '⏸ 一時停止';
+    btn.dataset.paused = appState.isPaused ? '1' : '0';
+  }
   const ind = document.getElementById('recIndicator');
   if (ind) ind.classList.toggle('is-paused', appState.isPaused);
   const t = document.getElementById('recTimer');
@@ -187,7 +191,7 @@ export async function stopRecording(){
   appState.isCheckerMode = false;
   appState.isPaused = false;
   const pbtn = document.getElementById('recordPause');
-  if (pbtn) pbtn.textContent = '⏸ 一時停止';
+  if (pbtn) { const lb = pbtn.querySelector('.btnlabel') || pbtn; lb.textContent = '⏸ 一時停止'; pbtn.dataset.paused = '0'; }
   if (sbtn) sbtn.textContent = '■ 録音終了';   // 画面遷移しなかった場合に備えて戻す
   stopRecUI();
   updateButtons();

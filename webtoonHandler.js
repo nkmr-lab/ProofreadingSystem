@@ -161,6 +161,7 @@ export function enterWebtoon() {
     if (audio) { detachAudioSync(audio); attachWebtoonPlayback(audio); }
   }
   updateToggleLabel();
+  syncWtCheckPhoneClass();
 }
 
 export function exitWebtoon() {
@@ -187,13 +188,21 @@ export function exitWebtoon() {
   try { redrawVisibleNow(); } catch {}
   try { updateButtons(); } catch {}   // ＜前/次＞ を戻す等
   updateToggleLabel();
+  document.body.classList.remove('wt-check-phone');
 }
 
 function updateToggleLabel() {
   const b = document.getElementById('webtoonToggle');
   if (!b) return;
-  b.innerText = state.active ? '📄 ページ' : '📜 縦読み';
+  const lb = b.querySelector('.btnlabel') || b;   // 縦読み時はCSSでアイコンだけ(📄)表示
+  lb.innerText = state.active ? '📄 ページ' : '📜 縦読み';
   b.classList.toggle('is-drawing', state.active);
+}
+
+// スマホの縦読みチェック中だけ body に印を付ける（CSSでアイコン化・時間フロート等）。
+function syncWtCheckPhoneClass() {
+  const on = state.active && state.mode === 'check' && document.body.classList.contains('is-phone');
+  document.body.classList.toggle('wt-check-phone', on);
 }
 
 // 通常ビューの描画域の「上端」に合わせて置き、そこから画面下端まで広げる。
@@ -783,26 +792,11 @@ function applyPlaybackAtTime(timeMs, snap) {
 }
 
 // ============================================================================
-// 列数トグル（1列/2列）
+// 画面に浮くボタン
 // ============================================================================
+// 2列⇄1列トグルは廃止（録ったときの列のまま読む）。右端中央の手書き⇄スクロール切替だけ出す。
+// その跡地（右下）には録音経過時間を CSS でフロート表示する（styles.css の wt-check-phone）。
 function buildFab() {
-  if (!state.fab) {
-    const fab = document.createElement('div');
-    fab.className = 'wt-fab';
-    const cols = document.createElement('button');
-    cols.id = 'wtColsBtn';
-    cols.addEventListener('click', () => {
-      state.colCount = (state.colCount === 2) ? 1 : 2;
-      updateFabLabel();
-      buildStrips();
-    });
-    fab.appendChild(cols);
-    document.body.appendChild(fab);
-    state.fab = fab;
-  }
-  // 列トグル(2列⇄1列)はチェック時だけ。閲覧(再生)は録ったときの列のまま読むので不要。
-  if (state.mode === 'check') { state.fab.style.display = 'flex'; updateFabLabel(); }
-  else { state.fab.style.display = 'none'; }
   buildSideToggle();
 }
 
@@ -840,10 +834,6 @@ function updateSideToggleLabel() {
     ? '<span class="ic">✍️</span><span>手書き</span>'
     : '<span class="ic">✋</span><span>スクロール</span>';
   b.title = drawing ? '指で手書き中（押すとスクロールに切替）' : 'スクロール中（押すと手書きに切替）';
-}
-function updateFabLabel() {
-  const b = document.getElementById('wtColsBtn');
-  if (b) b.textContent = (state.colCount === 2) ? '2列 ⇄ 1列' : '1列 ⇄ 2列';
 }
 
 // main.js から1回だけ配線
