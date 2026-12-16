@@ -1,6 +1,6 @@
 # ProofreadingSystem アーキテクチャ / 開発ガイド
 
-pr.nkmr.io — PDF原稿を「音声＋手書き」で校正して返すツール。校正者がPDFを開き、喋りながらペンで書き込み→保存。著者は共有URLで音声＋手書きを時系列再生できる。研究室ログイン（nkmr SSO）者はサーバ保存・依頼・文字起こし・AI査読が使える。外部（未ログイン）はローカル録音（ZIP出力）と共有された校正の閲覧のみ。
+pr.nkmr.io — PDF原稿を「音声＋手書き」で校正して返すツール。校正者がPDFを開き、喋りながらペンで書き込み→保存。著者は共有URLで音声＋手書きを時系列再生できる。研究室ログイン（nkmr SSO）者はサーバ保存・依頼・文字起こし・チェックのまとめが使える。外部（未ログイン）はローカル録音（ZIP出力）と共有された校正の閲覧のみ。
 
 これはコードの地図。詳しい経緯・判断は Claude のメモリ `project_proofreading.md` を参照。
 
@@ -51,7 +51,7 @@ pr.nkmr.io — PDF原稿を「音声＋手書き」で校正して返すツー�
 ## 4. アクセスモデル（外部 / 研究室内 / 作成者 / 被依頼者）
 
 - `nkmrauth.php` の `nkmrauth_identity()` → `$me = {email, user, name}` or `null`。
-- **ログイン必須**（`require_login`→401）: upload / annotation save / delete / recipients / request_* / inreview_* / title / ai_review / mine / roster / transcribe / request_get。
+- **ログイン必須**（`require_login`→401）: upload / annotation save / delete / recipients / request_* / inreview_* / title / check_summary / my_request_messages / mine / roster / transcribe / request_get。
 - **公開**: 校正閲覧 GET `api.php?uuid=`（`restricted` な限定公開以外）、`files/*.pdf`（静的）。
 - **作成者のみ**（`is_owner($owner,$me)`）: recipients設定・依頼作成・依頼取り下げ・🔗共有ボタン表示。
 - **被依頼者のみ**: 原稿のチェック（録音保存）。`request_get` は**ログイン済みなら誰でも閲覧**でき `canCheck`(=被依頼者) を返す→非被依頼者は `appState.viewOnly`（閲覧のみ）。
@@ -61,8 +61,8 @@ pr.nkmr.io — PDF原稿を「音声＋手書き」で校正して返すツー�
 
 - **index.php** … ページ骨格。ツールバー・各パネル・`$me` のときだけダッシュボード。`data-checker`/`data-loggedin` を body に出す。
 - **api.php** … JSONアクション＋閲覧GET。主なヘルパ: `local_config / is_owner / openai_chat / notify_labpay / meta_put / owner_path / read_owner / can_delete / json_error`。
-  - POSTアクション: `delete, recipients, request_create, request_done, request_dismiss, request_cancel, inreview_done, received_register, review_callback, ai_review, title, mark_in_review`、他に `{uuid,data}` で校正保存。
-  - GETアクション: `mine`(ホーム一覧), `request_get`, `inreview_get`, `ai_review`, `roster`(auth中継), `?uuid=`(閲覧データ or manuscript)。
+  - POSTアクション: `delete, recipients, request_create, request_done, request_dismiss, request_cancel, inreview_done, received_register, review_callback, check_summary, title, mark_in_review`、他に `{uuid,data}` で校正保存。
+  - GETアクション: `mine`(ホーム一覧), `request_get`, `inreview_get`, `check_summary`, `my_request_messages`, `roster`(auth中継), `?uuid=`(閲覧データ or manuscript)。
 - **transcribe.php** … ハイブリッド文字起こし（§7）。
 - **nkmrauth.php** … SSO（Ed25519 cookie 検証）。公開鍵のみでpublicリポOK。
 - **config_util.php** … `local_config()`（api.php / transcribe.php 共用）。
@@ -85,7 +85,7 @@ pr.nkmr.io — PDF原稿を「音声＋手書き」で校正して返すツー�
 - **requestHandler.js** … pr内依頼の作成（モーダル＋roster）、`loadRequestForCheck`(?req)、`loadInReviewForCheck`(?mr)、`loadReviewForRecheck`(?recheck)。
 - **shareHandler.js** … 共有ダイアログ（公開/限定/相手指定）。
 - **transcriptHandler.js** … 文字起こしパネル（同期字幕・行タップで頭出し）。
-- **reviewHandler.js** … AI査読パネル。
+- **summaryHandler.js** … チェックのまとめパネル（録音の文字起こしから指摘の要点＋所感を生成。`check_summary` GET/POST）。文字起こし・まとめのボタンは `#viewFabs`（PC下中央／スマホ右側の浮きボタン）。
 - **silenceHandler.js** … 無音スキップ再生。
 - **staticHandler.js** … 静的モード（校正の全書き込みをページ単位で表示＋←→移動＋ペン入りサムネ一覧でページジャンプ）。`appState.staticMode` / `pr:pagerendered` イベントでサムネ追従。
 - **UIHandler.js** … `updateButtons()`＝モード別の表示/非表示の中枢。入力モードUI。

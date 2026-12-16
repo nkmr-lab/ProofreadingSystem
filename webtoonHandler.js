@@ -786,8 +786,7 @@ function applyPlaybackAtTime(timeMs, snap) {
 // 列数トグル（1列/2列）
 // ============================================================================
 function buildFab() {
-  if (state.fab) { state.fab.style.display = 'flex'; updateFabLabel(); }
-  else {
+  if (!state.fab) {
     const fab = document.createElement('div');
     fab.className = 'wt-fab';
     const cols = document.createElement('button');
@@ -800,8 +799,10 @@ function buildFab() {
     fab.appendChild(cols);
     document.body.appendChild(fab);
     state.fab = fab;
-    updateFabLabel();
   }
+  // 列トグル(2列⇄1列)はチェック時だけ。閲覧(再生)は録ったときの列のまま読むので不要。
+  if (state.mode === 'check') { state.fab.style.display = 'flex'; updateFabLabel(); }
+  else { state.fab.style.display = 'none'; }
   buildSideToggle();
 }
 

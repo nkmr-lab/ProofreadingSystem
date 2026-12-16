@@ -45,10 +45,11 @@ $logoutUrl = nkmrauth_logout_url();
 
 <button id="skipSilence" class="btn speedBtn" title="喋っていない区間を自動で飛ばす" style="display:none;">⏭️ 無音スキップ</button>
 <button id="cleanAudioToggle" class="btn speedBtn" title="録音のノイズを抑え、音量を整えた音声に切り替えます" style="display:none;">✨クリーン音声</button>
-<?php if ($me): // 文字起こし・AI査読は研究室ログイン限定 ?>
-<button id="genTranscript" class="btn btn--secondary" style="display:none;">📝 文字起こし</button>
-<button id="genSummary" class="btn btn--secondary" style="display:none;">🗒️ チェックのまとめ</button>
-<button id="genReview" class="btn btn--secondary" style="display:none;">🧐 AI査読</button>
+<?php if ($me): // 文字起こし・まとめ＝画面に浮くボタンへ（PCは下中央／スマホは右側）。研究室ログイン限定 ?>
+<div id="viewFabs" class="view-fabs">
+  <button id="genTranscript" class="view-fab" style="display:none;">📝 文字起こし</button>
+  <button id="genSummary" class="view-fab" style="display:none;">🗒️ まとめ</button>
+</div>
 <?php endif; ?>
 
 <input type="file" id="file-input" class="hidden-file-input" />
@@ -130,16 +131,6 @@ $logoutUrl = nkmrauth_logout_url();
     </span>
   </div>
   <div id="transcriptList"></div>
-</div>
-<div id="reviewPanel" style="display:none;">
-  <div class="transcript-head">
-    <span>🧐 AI査読（査読プロンプトによる自動レビュー）</span>
-    <span style="display:flex; gap:6px;">
-      <button id="reviewRegen" class="btn btn--icon" title="査読をやり直す">🔄</button>
-      <button id="reviewClose" class="btn btn--icon" title="閉じる">✕</button>
-    </span>
-  </div>
-  <div id="reviewBody"></div>
 </div>
 <div id="summaryPanel" style="display:none;">
   <div class="transcript-head">

@@ -6,7 +6,6 @@ import { enterWebtoon, isWebtoonActive } from './webtoonHandler.js';
 import { setAudioSourceOrFallback, setupCleanAudioToggle } from './audioHandler.js';
 import { loadSilenceProfile, attachSilenceSkip } from './silenceHandler.js';
 import { loadTranscript } from './transcriptHandler.js';
-import { loadReview } from './reviewHandler.js';
 import { loadSummary } from './summaryHandler.js';
 import { loadRequestForCheck } from './requestHandler.js';
 import { appState } from './appState.js';
@@ -80,8 +79,6 @@ export async function loadDataFromServer(_uuid){
 
       // 文字起こし（ログイン限定）。未ログインなら transcribe.php が401→UIは出ない
       if (data.audio) loadTranscript(_uuid);
-      // AI査読（ログイン限定・原稿PDFが対象なので音声の有無に関係なく）。未ログインは401→UI出ない
-      loadReview(_uuid);
       // チェックのまとめ（ログイン限定・録音の文字起こしが材料）。未ログインは401→UI出ない
       if (data.audio) loadSummary(_uuid);
 

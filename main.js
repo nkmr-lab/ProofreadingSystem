@@ -11,7 +11,6 @@ import { startRecordingOnServer, startRecordingOnLocal, stopRecording, togglePau
 import { initViewport, attachViewportGestures } from './viewportHandler.js';
 import { loadSkipSetting, bindSkipSilenceUI } from './silenceHandler.js';
 import { initTranscriptUI } from './transcriptHandler.js';
-import { initReviewUI } from './reviewHandler.js';
 import { initSummaryUI } from './summaryHandler.js';
 import { initStaticUI } from './staticHandler.js';
 import { loadMyHistory, bindHistoryReload } from './historyHandler.js';
@@ -145,7 +144,6 @@ bindSkipSilenceUI();
 
 // 文字起こし（研究室ログイン限定・閲覧ページ）
 initTranscriptUI();
-initReviewUI();
 initSummaryUI();
 initStaticUI();
 

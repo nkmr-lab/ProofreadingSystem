@@ -20,20 +20,20 @@ function setStaticBtnLabel(on){
   b.title = on ? '音声に同期した再生表示に戻す' : '静的モード（全ページの書き込みを一覧）';
 }
 
-// 静的モード中は文字起こし・AI査読（ボタンとパネル）を隠す。突入前の状態は savedDisp に退避。
+// 静的モード中は文字起こし・まとめ（ボタンとパネル）を隠す。突入前の状態は savedDisp に退避。
 function hidePanelsForStatic(){
-  ['genTranscript', 'genReview'].forEach(id => {
+  ['genTranscript', 'genSummary'].forEach(id => {
     const b = document.getElementById(id);
     if (b) { savedDisp[id] = b.style.display; b.style.display = 'none'; }
   });
-  ['transcriptPanel', 'reviewPanel'].forEach(id => {
+  ['transcriptPanel', 'summaryPanel'].forEach(id => {
     const p = document.getElementById(id);
     if (p) p.style.display = 'none';
   });
-  document.body.classList.remove('t-open', 'r-open');   // 左右分割レイアウトも解除
+  document.body.classList.remove('t-open', 's-open');   // 左右分割レイアウトも解除
 }
 function restorePanelsAfterStatic(){
-  ['genTranscript', 'genReview'].forEach(id => {
+  ['genTranscript', 'genSummary'].forEach(id => {
     const b = document.getElementById(id);
     if (b) b.style.display = (savedDisp[id] ?? '');   // 突入前の状態へ（未ログインは none のまま）
   });
