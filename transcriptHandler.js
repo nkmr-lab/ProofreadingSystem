@@ -103,6 +103,18 @@ function renderCaptions(){
   }
 }
 
+// 縦読み再生の「発話吹き出し」用：字幕があるか／ある時刻の直近の発話を返す。
+export function hasCaptions(){ return segments.length > 0; }
+export function getCaptionAt(tSec){
+  if (!segments.length) return null;
+  let idx = -1;
+  for (let i = 0; i < segments.length; i++){
+    if (segments[i].start <= tSec) idx = i; else break;   // start<=t の最後＝直近の発話
+  }
+  if (idx < 0) return null;
+  return { i: idx, text: segments[idx].text, start: segments[idx].start, end: segments[idx].end };
+}
+
 function highlight(){
   if (!segments.length || !audioEl || !listEl) return;
   const t = audioEl.currentTime;

@@ -182,6 +182,16 @@ export function updateButtons() {
             setHidden('userMenu', true);     // 自分のアイコンは不要
             setHidden('homeButton', true);   // 縦読み中はホームへ戻る導線も畳む（📄ページで通常表示→🏚️）
         }
+        // 縦読み「再生（閲覧）」中のスマホ：上の二次ボタンを畳み、操作は右端の縦フロートへ寄せる。
+        // （再生/一時停止・吹き出し・文字起こし・まとめは webtoon の wt-playfabs に集約）
+        if (!appState.isCheckerMode && !appState.staticMode && document.body.classList.contains('is-phone')) {
+            setHidden('downloadPdf', true);
+            setHidden('staticMode', true);
+            setHidden('shareReview', true);
+            setHidden('requestCurrent', true);
+            setHidden('userMenu', true);
+            setHidden('viewFabs', true);     // 文字起こし/まとめは縦フロート側に集約
+        }
     }
 
     // スマホのチェック中はツールバーを畳み、録音ボタンが折り返しで隠れないように二次ボタンを隠す。

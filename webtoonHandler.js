@@ -17,6 +17,7 @@ import { generateSVGPath } from './htmlHandler.js';
 import { calculateMedianPressure } from './subModule.js';
 import { updateButtons } from './UIHandler.js';
 import { setTouchMode } from './inputHandler.js';
+import { getCaptionAt } from './transcriptHandler.js';
 import {
   DrawingMode,
   getWidthFromPressure,
@@ -51,7 +52,12 @@ const state = {
   mode: 'check',           // 'check'=チェックして録る / 'play'=閲覧(視線追従オートスクロール再生)
   container: null,
   fab: null,
-  sideBtn: null,           // 右端中央の手書き⇄スクロール切替ボタン
+  sideBtn: null,           // 右端中央の手書き⇄スクロール切替ボタン（チェック中）
+  playFabs: null,          // 再生中の右端縦フロート（再生/吹き出し/文字起こし/まとめ）
+  bubble: null,            // 発話の吹き出し（再生同期）
+  bubbleBody: null,
+  bubbleHidden: false,     // 吹き出しを隠しているか
+  bubbleDrag: null,        // 吹き出しドラッグ中の状態
   strips: [],            // { el, img, ink, p, col, px0, py0, colW, colH, scale, rendered }
   colCount: 2,             // 1 or 2
   stripW: 0,               // 短冊の表示幅(px)。広い画面では列が縦長すぎないよう上限で絞る
@@ -104,6 +110,24 @@ function ensureStyle() {
   .wt-sidetoggle:active{transform:translateY(-50%) scale(.95);}
   .wt-sidetoggle.is-draw{background:rgba(214,40,40,.92);}     /* 手書き中＝赤 */
   .wt-sidetoggle.is-scroll{background:rgba(40,110,210,.92);}  /* スクロール中＝青 */
+  /* 再生中：右端の縦フロート（再生/吹き出し/文字起こし/まとめ） */
+  .wt-playfabs{position:fixed; right:10px; top:50%; transform:translateY(-50%); z-index:61;
+    display:flex; flex-direction:column; gap:10px;}
+  .wt-playfabs button{appearance:none; border:none; cursor:pointer; width:56px; height:56px; border-radius:50%;
+    display:flex; align-items:center; justify-content:center; font-size:22px; color:#fff;
+    background:rgba(40,40,46,.88); box-shadow:0 3px 10px rgba(0,0,0,.35); -webkit-tap-highlight-color:transparent;}
+  .wt-playfabs button:active{transform:scale(.95);}
+  .wt-playfabs button.is-off{opacity:.45;}
+  /* 発話の吹き出し（ドラッグで移動） */
+  .wt-bubble{position:fixed; z-index:62; max-width:min(78vw,520px); min-width:120px;
+    background:#fff; color:#141414; border-radius:16px; padding:9px 14px 11px;
+    box-shadow:0 5px 18px rgba(0,0,0,.30); border:1px solid rgba(0,0,0,.08);
+    touch-action:none; -webkit-user-select:none; user-select:none; cursor:grab;}
+  .wt-bubble:active{cursor:grabbing;}
+  .wt-bubble::after{content:''; position:absolute; left:26px; bottom:-11px; width:0; height:0;
+    border:12px solid transparent; border-top-color:#fff; border-bottom:0;}
+  .wt-bubble .wt-grip{display:block; font-size:11px; color:#9a9aa2; margin-bottom:2px;}
+  .wt-bubble .wt-btext{font-size:15px; line-height:1.55; white-space:pre-wrap; word-break:break-word;}
   `;
   const el = document.createElement('style');
   el.id = 'wt-style';
@@ -167,6 +191,8 @@ export function enterWebtoon() {
     try { setFocusBox(null); } catch {}   // 通常ビューの緑枠が残らないよう消す
     const audio = document.getElementById('audioPlayer');
     if (audio) { detachAudioSync(audio); attachWebtoonPlayback(audio); }
+    buildBubble();      // 発話の吹き出し（スマホのみ表示）
+    buildPlayFabs();    // 右端の縦フロート（再生/吹き出し/文字起こし/まとめ）
   }
   updateToggleLabel();
   syncWtCheckPhoneClass();
@@ -209,6 +235,8 @@ export function exitWebtoon() {
   if (state.container) state.container.style.display = 'none';
   if (state.fab) state.fab.style.display = 'none';
   if (state.sideBtn) state.sideBtn.style.display = 'none';
+  if (state.playFabs) state.playFabs.style.display = 'none';
+  if (state.bubble) state.bubble.style.display = 'none';
 
   const pc = document.getElementById('pdf-container');
   if (pc) pc.style.display = '';
@@ -261,6 +289,7 @@ function onResize() {
   clearTimeout(state.resizeTimer);
   state.resizeTimer = setTimeout(() => {
     positionContainer();   // コンテナは実ビューポートに合わせる（横向きでも全面）
+    if (state.bubble) placeBubble();   // 吹き出しが画面外に出ないよう置き直す
     // スマホで縦向きの幅が変わっていない＝ただの回転なら、短冊は作り直さない
     // （列幅・文字サイズを保ち、回転でのレイアウト崩れ・重い再描画を防ぐ）。
     const phone = document.body.classList.contains('is-phone');
@@ -974,6 +1003,150 @@ function applyPlaybackAtTime(timeMs, snap) {
     if (r.bottom < cr.top - 200 || r.top > cr.bottom + 200) continue;
     renderStripInkAtTime(strip, timeMs);
   }
+
+  // 3) 発話の吹き出しを現在時刻の発話に更新
+  updateBubble(timeMs);
+}
+
+// ============================================================================
+// 発話の吹き出し（再生に同期した1つ・ドラッグで移動・位置は記憶）＋ 右端の縦フロート
+// スマホの縦読み再生のときだけ出す。
+// ============================================================================
+const BUBBLE_POS_KEY = 'wtBubblePos';         // {fx,fy} ビューポート比で記憶（回転でも概ね維持）
+const BUBBLE_HIDE_KEY = 'wtBubbleHidden';
+
+function buildBubble() {
+  if (!document.body.classList.contains('is-phone')) return;   // スマホのみ
+  state.bubbleHidden = (localStorage.getItem(BUBBLE_HIDE_KEY) === '1');
+  if (!state.bubble) {
+    const b = document.createElement('div');
+    b.className = 'wt-bubble';
+    b.id = 'wtBubble';
+    const grip = document.createElement('span');
+    grip.className = 'wt-grip';
+    grip.textContent = '💬 発話（ドラッグで移動）';
+    const body = document.createElement('div');
+    body.className = 'wt-btext';
+    b.appendChild(grip);
+    b.appendChild(body);
+    document.body.appendChild(b);
+    state.bubble = b;
+    state.bubbleBody = body;
+    attachBubbleDrag(b);
+    placeBubble();
+  }
+  state.bubble.style.display = 'none';   // 中身が決まるまで出さない（updateBubble で出す）
+  updateBubble(state.lastPlayTimeMs || 0);
+}
+
+function placeBubble() {
+  const b = state.bubble;
+  if (!b) return;
+  let pos = null;
+  try { pos = JSON.parse(localStorage.getItem(BUBBLE_POS_KEY)); } catch {}
+  const w = b.offsetWidth || 260, h = b.offsetHeight || 64;
+  let left, top;
+  if (pos && isFinite(pos.fx) && isFinite(pos.fy)) {
+    left = pos.fx * window.innerWidth;
+    top = pos.fy * window.innerHeight;
+  } else {                                 // 既定：下寄り中央
+    left = (window.innerWidth - w) / 2;
+    top = window.innerHeight - h - 96;
+  }
+  left = Math.max(6, Math.min(window.innerWidth - w - 6, left));
+  top = Math.max(60, Math.min(window.innerHeight - h - 6, top));
+  b.style.left = left + 'px';
+  b.style.top = top + 'px';
+}
+
+function attachBubbleDrag(b) {
+  const onDown = (e) => {
+    const r = b.getBoundingClientRect();
+    state.bubbleDrag = { dx: e.clientX - r.left, dy: e.clientY - r.top, id: e.pointerId };
+    try { b.setPointerCapture(e.pointerId); } catch {}
+    e.preventDefault();
+  };
+  const onMove = (e) => {
+    const d = state.bubbleDrag;
+    if (!d || e.pointerId !== d.id) return;
+    e.preventDefault();
+    const w = b.offsetWidth, h = b.offsetHeight;
+    let left = Math.max(6, Math.min(window.innerWidth - w - 6, e.clientX - d.dx));
+    let top = Math.max(60, Math.min(window.innerHeight - h - 6, e.clientY - d.dy));
+    b.style.left = left + 'px';
+    b.style.top = top + 'px';
+  };
+  const onUp = (e) => {
+    const d = state.bubbleDrag;
+    if (!d || e.pointerId !== d.id) return;
+    state.bubbleDrag = null;
+    try { b.releasePointerCapture(e.pointerId); } catch {}
+    const r = b.getBoundingClientRect();
+    try { localStorage.setItem(BUBBLE_POS_KEY, JSON.stringify({ fx: r.left / window.innerWidth, fy: r.top / window.innerHeight })); } catch {}
+  };
+  b.addEventListener('pointerdown', onDown, { passive: false });
+  b.addEventListener('pointermove', onMove, { passive: false });
+  b.addEventListener('pointerup', onUp, { passive: false });
+  b.addEventListener('pointercancel', onUp, { passive: false });
+}
+
+function updateBubble(timeMs) {
+  const b = state.bubble;
+  if (!b) return;
+  if (state.bubbleHidden) { b.style.display = 'none'; return; }
+  const cap = getCaptionAt((timeMs || 0) / 1000);
+  if (!cap || !cap.text) { b.style.display = 'none'; return; }
+  if (state.bubbleBody.textContent !== cap.text) state.bubbleBody.textContent = cap.text;
+  if (b.style.display === 'none') { b.style.display = ''; placeBubble(); }
+  else b.style.display = '';
+}
+
+function buildPlayFabs() {
+  const phone = document.body.classList.contains('is-phone');
+  if (state.mode !== 'play' || !phone) { if (state.playFabs) state.playFabs.style.display = 'none'; return; }
+  if (!state.playFabs) {
+    const wrap = document.createElement('div');
+    wrap.className = 'wt-playfabs';
+    wrap.id = 'wtPlayFabs';
+    const mk = (id, label, title) => {
+      const btn = document.createElement('button');
+      btn.id = id; btn.title = title; btn.textContent = label;
+      wrap.appendChild(btn); return btn;
+    };
+    const playBtn = mk('wtPlayBtn', '▶', '再生 / 一時停止');
+    const bubBtn  = mk('wtBubbleBtn', '💬', '発話の吹き出しを表示 / 非表示');
+    const trBtn   = mk('wtTrBtn', '📝', '文字起こし');
+    const sumBtn  = mk('wtSumBtn', '🗒️', 'チェックのまとめ');
+    document.body.appendChild(wrap);
+    state.playFabs = wrap;
+
+    playBtn.addEventListener('click', () => {
+      const a = document.getElementById('audioPlayer');
+      if (!a) return;
+      if (a.paused) a.play?.().catch(() => {}); else a.pause?.();
+    });
+    bubBtn.addEventListener('click', () => {
+      state.bubbleHidden = !state.bubbleHidden;
+      try { localStorage.setItem(BUBBLE_HIDE_KEY, state.bubbleHidden ? '1' : '0'); } catch {}
+      bubBtn.classList.toggle('is-off', state.bubbleHidden);
+      updateBubble(state.lastPlayTimeMs || 0);
+    });
+    // 文字起こし/まとめは既存ボタン（上部 or 隠し）をそのまま叩いて機能を再利用
+    trBtn.addEventListener('click', () => document.getElementById('genTranscript')?.click());
+    sumBtn.addEventListener('click', () => document.getElementById('genSummary')?.click());
+
+    // 再生状態をボタンに反映
+    const a = document.getElementById('audioPlayer');
+    if (a) {
+      const refl = () => { playBtn.textContent = a.paused ? '▶' : '⏸'; };
+      a.addEventListener('play', refl);
+      a.addEventListener('pause', refl);
+      a.addEventListener('ended', refl);
+      refl();
+    }
+    bubBtn.classList.toggle('is-off', state.bubbleHidden);
+  }
+  state.playFabs.style.display = 'flex';
 }
 
 // ============================================================================
