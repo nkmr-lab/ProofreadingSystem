@@ -2,6 +2,7 @@
 // api.php?action=mine（所有者=自分の meta を走査）から取得し、/{uuid} へのリンクを並べる。
 
 import { escapeHtml, apiPost } from './subModule.js';
+import { openPersonHistory } from './personHistoryHandler.js';
 
 // ISO文字列 → ローカルの読みやすい日時
 function fmtDate(iso){
@@ -180,6 +181,17 @@ function makeIncomingRow(opts){
       (sub ? `<span class="hist-meta hist-sub">${escapeHtml(sub)}</span>` : '') +
     `</span>`;
   row.appendChild(a);
+  // 📇 この人への過去のチェック履歴（依頼者が分かる依頼のときだけ）
+  if (typeof opts.onHistory === 'function'){
+    const hist = document.createElement('button');
+    hist.type = 'button';
+    hist.className = 'hist-del hist-hist';
+    hist.title = 'この人への過去のチェック履歴';
+    hist.setAttribute('aria-label', 'この人への過去のチェック履歴');
+    hist.textContent = '📇';
+    hist.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); opts.onHistory(); });
+    row.appendChild(hist);
+  }
   const del = document.createElement('button');
   del.type = 'button';
   del.className = 'hist-del';
@@ -319,6 +331,7 @@ function renderRequestsIn(items){
       created: it.created || '',
       size: it.size,
       list, box,
+      onHistory: () => openPersonHistory({ req: it.uuid }),   // この依頼者への過去のチェック履歴
       onDelete: () => apiPost({ action: 'request_dismiss', uuid: it.uuid }),   // 自分の分だけ依頼から外す
     }));
   }
