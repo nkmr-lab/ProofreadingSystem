@@ -116,6 +116,7 @@ function delete_uuid_files($dir, $uuid) {
 require_once __DIR__ . '/config_util.php';   // local_config()
 require_once __DIR__ . '/pr_access.php';      // is_owner / review_share_settings / can_view_review / is_requested_reviewer
 require_once __DIR__ . '/labpay.php';         // inreview_* / handle_mark_in_review / notify_labpay / read_pr_secret / verify_pr_secret
+require_once __DIR__ . '/summary_util.php';   // pr_build_summary()（まとめ生成の1ソース）
 
 // uuid の音声収録の長さ(秒)を返す。m4aが無ければ null。
 // MediaRecorderのm4aはfragmented MP4でmvhdに尺が入らないため、ffprobeで実測する。
@@ -394,40 +395,9 @@ function build_share_summary($uuid) {
 // 文字起こし(whisper生キャッシュ)から「チェックのまとめ」を作る。
 //   = チェック者が何を指摘・助言したかの要点(配列)＋全体のひとこと所感。失敗時は null。
 //   依頼者が後で見返せるよう、対面MTGのまとめ風に軽くまとめる（gpt-4o-mini）。
+// まとめ生成は summary_util.php に一本化（transcribe.php の自動生成・backfill と同じロジック）。
 function build_check_summary_review($uuid) {
-    $raw = meta_dir() . $uuid . '.whisper.json';
-    if (!is_file($raw)) return null;
-    $j = json_decode(@file_get_contents($raw), true);
-    $segs = is_array($j) && is_array($j['segments'] ?? null) ? $j['segments'] : [];
-    $text = '';
-    foreach ($segs as $s) { $t = trim((string)($s['text'] ?? '')); if ($t !== '') $text .= $t . ' '; }
-    $text = trim($text);
-    if ($text === '') return null;
-    list($code, $resp) = openai_chat([
-        'model'           => 'gpt-4o-mini',
-        'temperature'     => 0.2,
-        'response_format' => ['type' => 'json_object'],
-        'messages'        => [
-            ['role' => 'system', 'content' => 'これは論文の校正（添削）を口頭で述べた録音の文字起こしです。チェック者がどんな指摘・助言をしたかを、依頼者が後で見返せるように日本語でまとめてください。返答は valid JSON のみ（コードフェンス・markdown禁止）。キー:'
-                . ' "points"=指摘・助言の要点の配列（各要素は簡潔な1文。重要なものから最大8件程度。無ければ空配列）、'
-                . ' "overall"=全体のひとこと所感（2〜3文）。'
-                . ' 文字起こしに書かれていないことは足さないこと。相づち・雑談は省くこと。'],
-            ['role' => 'user',   'content' => mb_substr($text, 0, 24000)],
-        ],
-    ], 60);
-    if ($code < 200 || $code >= 300) return null;
-    $d = json_decode($resp, true);
-    $content = $d['choices'][0]['message']['content'] ?? '';
-    $parsed = json_decode($content, true);
-    if (!is_array($parsed)) return null;
-    $points = [];
-    foreach ((array)($parsed['points'] ?? []) as $p) {
-        $p = trim(preg_replace('/\s+/u', ' ', (string)$p));
-        if ($p !== '') $points[] = mb_substr($p, 0, 300);
-    }
-    $overall = trim((string)($parsed['overall'] ?? ''));
-    if (empty($points) && $overall === '') return null;
-    return ['points' => array_slice($points, 0, 12), 'overall' => mb_substr($overall, 0, 800)];
+    return pr_build_summary($uuid);
 }
 
 function sniff_pdf($tmpPath) {

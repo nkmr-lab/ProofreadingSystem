@@ -15,6 +15,7 @@ require_once __DIR__ . '/nkmrauth.php';
 require_once __DIR__ . '/config_util.php';   // local_config()（api.phpと共用）
 require_once __DIR__ . '/pr_access.php';      // can_view_review()（api.phpと共用）
 require_once __DIR__ . '/pr_util.php';        // is_valid_uuid()（api.phpと共用）
+require_once __DIR__ . '/summary_util.php';   // pr_autocache_summary()（文字起こし完了時にまとめも自動生成）
 
 // 研究室ログイン限定
 $me = nkmrauth_identity();
@@ -368,6 +369,10 @@ if ($method === 'POST') {
     if (@file_put_contents($tmp, json_encode($raw, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), LOCK_EX) !== false) {
         if (!@rename($tmp, $rawFile)) @unlink($tmp);
     }
+
+    // 文字起こしができたので「まとめ」も自動生成してキャッシュ（人ごとの履歴にそのまま出せる）。
+    // 失敗しても文字起こしの返却は続ける。ignore_user_abort 済みなので504後でも完遂する。
+    try { pr_autocache_summary($uuid, false, 'auto'); } catch (\Throwable $e) {}
 
     // gpt 本文をキャッシュ（取れた時のみ）。幻聴に強い高精度本文。
     if ($gptText !== '') {
