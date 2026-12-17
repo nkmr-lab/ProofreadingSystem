@@ -282,6 +282,50 @@ function openai_chat($payload, $timeout = 60) {
     return [$code, (string)$resp];
 }
 
+// ---- LabResearch(research.nkmr.io) の AI 原稿チェック/査読へ“代行で”回すための bridge ----
+// pr と research は同一マシン(133.125.33.6)なので、既定で 127.0.0.1 へ向ける(外に出ない)。
+// 共有シークレットだけ config.local.php の research_bridge_secret に置く（未設定なら機能OFF）。
+// 受け口は research 側 lib/lab/handlers/bridge.php（caller_email の人として実行・その人に課金）。
+function research_bridge_cfg() {
+    $c = local_config();
+    return [
+        'url'     => rtrim((string)($c['research_bridge_url'] ?? 'https://research.nkmr.io/app/api/bridge'), '/'),
+        'resolve' => array_key_exists('research_bridge_resolve', $c) ? (string)$c['research_bridge_resolve'] : 'research.nkmr.io:443:127.0.0.1',
+        'secret'  => (string)($c['research_bridge_secret'] ?? ''),
+    ];
+}
+// bridge を叩く。$postFields が配列なら multipart POST(CURLFile可)、null なら GET($query)。
+// 返り [httpコード, 連想配列 or null]。
+function research_bridge_call($path, $postFields = null, $query = []) {
+    $cfg = research_bridge_cfg();
+    if ($cfg['secret'] === '') return [0, ['error' => ['message' => 'LabResearch連携がまだ設定されていません（research_bridge_secret 未設定）']]];
+    $url = $cfg['url'] . '/' . ltrim($path, '/');
+    if ($query) $url .= '?' . http_build_query($query);
+    $ch = curl_init($url);
+    $opt = [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT        => 30,
+        CURLOPT_HTTPHEADER     => ['X-PR-Bridge-Secret: ' . $cfg['secret']],
+    ];
+    if ($cfg['resolve'] !== '') $opt[CURLOPT_RESOLVE] = [$cfg['resolve']];
+    if (is_array($postFields)) { $opt[CURLOPT_POST] = true; $opt[CURLOPT_POSTFIELDS] = $postFields; }
+    curl_setopt_array($ch, $opt);
+    $resp = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    $j = is_string($resp) ? json_decode($resp, true) : null;
+    return [$code, is_array($j) ? $j : null];
+}
+// AI下読みの記録サイドカー meta/<uuid>.precheck.json（レビュアごと・種類ごとに1件）。
+function precheck_path($uuid) { return meta_dir() . $uuid . '.precheck.json'; }
+function read_precheck($uuid) {
+    $p = precheck_path($uuid);
+    if (!is_file($p)) return [];
+    $j = json_decode(@file_get_contents($p), true);
+    return is_array($j) ? $j : [];
+}
+
 // pr内依頼のイベントを LabPay の汎用通知受け口 /api/incoming-notify へ送る（LabPay v1434）。
 // LabPay側で in-app通知／本人Slack DM／#labpay ブロードキャストを行う。
 // 送信先URLと Bearer シークレットは config.local.php の labpay_event_url / labpay_event_secret。
@@ -598,6 +642,80 @@ if ($method === 'POST') {
             exit;
         }
 
+        // ---- 1e''') 届いた依頼を LabResearch の AI 原稿チェック/査読へ“代行で”回す ----
+        //   {action:'research_precheck', uuid(依頼の原稿), tool:'resume'|'paper', model?, target_venue?, strictness?}
+        //   押した本人(=レビュア)の LabResearch アカウントで実行し、その人のポイントで課金される。
+        //   結果は本人の LabResearch に残り、pr にも取り込んで依頼者・レビュア双方が見られる。
+        if (($input['action'] ?? '') === 'research_precheck') {
+            $uuid = $input['uuid'] ?? '';
+            if (!is_valid_uuid($uuid)) json_error('Invalid uuid');
+            $o = read_owner($uuid);
+            if (!is_array($o) || !isset($o['review_request'])) json_error('依頼が見つかりません', 404);
+            $meUser = $me['user'] ?? '';
+            if ($meUser === '' || !isset($o['review_request']['reviewers'][$meUser])) {
+                json_error('この依頼のレビュアだけが AI 下読みを頼めます', 403);
+            }
+            $pdf = $targetDir . $uuid . '.pdf';
+            if (!is_file($pdf)) json_error('原稿PDFが見つかりません', 404);
+            $callerEmail = strtolower(trim((string)($me['email'] ?? '')));
+            if ($callerEmail === '') json_error('あなたのメールが取得できませんでした（LabResearch連携に必要）', 400);
+            $tool  = (($input['tool'] ?? 'resume') === 'paper') ? 'paper' : 'resume';
+            $title = mb_substr(trim((string)($o['title'] ?? '')), 0, 200); if ($title === '') $title = '(無題のPDF)';
+
+            $fields = [
+                'caller_email' => $callerEmail,
+                'tool'         => $tool,
+                'title'        => $title,
+                'file'         => new CURLFile($pdf, 'application/pdf', $title . '.pdf'),
+            ];
+            if (!empty($input['model'])) $fields['model'] = (string)$input['model'];
+            if ($tool === 'paper') {
+                if (!empty($input['target_venue'])) $fields['target_venue'] = mb_substr((string)$input['target_venue'], 0, 200);
+                if (!empty($input['strictness']))   $fields['strictness']   = (string)$input['strictness'];
+            }
+
+            list($code, $j) = research_bridge_call('check', $fields);
+            if ($code !== 200 || !is_array($j) || empty($j['ok'])) {
+                $msg = (is_array($j) && isset($j['error']['message'])) ? (string)$j['error']['message'] : ('LabResearch に送れませんでした (HTTP ' . $code . ')');
+                json_error($msg, ($code >= 400 && $code < 600) ? $code : 502);
+            }
+
+            $list = read_precheck($uuid);
+            $existed = false;
+            foreach ($list as $r0) { if (($r0['by_user'] ?? '') === $meUser && ($r0['tool'] ?? '') === $tool) { $existed = true; break; } }
+            $rec = [
+                'research_id' => (int)($j['id'] ?? 0),
+                'tool'        => $tool,
+                'share_token' => (string)($j['share_token'] ?? ''),
+                'model'       => (string)($j['model'] ?? ($input['model'] ?? '')),
+                'by_user'     => $meUser,
+                'by_name'     => trim((string)($me['name'] ?? $meUser)),
+                'at'          => gmdate('c'),
+                'status'      => (string)($j['status'] ?? 'pending'),
+            ];
+            // 同じ人・同じ種類の古い記録は置き換える（押し直しは最新だけ残す）
+            $list = array_values(array_filter($list, fn($r) => !((($r['by_user'] ?? '') === $meUser) && (($r['tool'] ?? '') === $tool))));
+            $list[] = $rec;
+            meta_put(precheck_path($uuid), json_encode($list, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+            // 依頼者(学生)本人へ「AI下読みを回した」ことを通知（初回のみ・best-effort）
+            if (!$existed) {
+                $reqEmail = trim((string)($o['email'] ?? ''));
+                $reqName  = trim((string)($o['name'] ?? '')); if ($reqName === '') $reqName = '依頼者';
+                $toolLabel = ($tool === 'paper') ? 'AI論文査読' : 'AI原稿チェック';
+                $np = [
+                    'source' => 'pr.nkmr.io',
+                    'body'   => "🤖 {$rec['by_name']} さんが「{$title}」に {$toolLabel} を回しました。数分で結果が出ます → https://pr.nkmr.io/{$uuid}",
+                    'slack_channel' => '#labpay',
+                ];
+                if ($reqEmail !== '') $np['to_emails'] = [$reqEmail]; else $np['to_names'] = [$reqName];
+                notify_labpay($np);
+            }
+
+            echo json_encode(['status' => 'success', 'precheck' => $rec], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            exit;
+        }
+
         // ---- 1f) 作業中タスク完了（{action:'inreview_done', key}）＝結果返却後に一覧から消す ----
         if (($input['action'] ?? '') === 'inreview_done') {
             $key = (string)($input['key'] ?? '');
@@ -878,6 +996,58 @@ if ($method === 'GET' && ($_GET['action'] ?? '') === 'mine') {
         'requests_out' => list_requests_out($targetDir, $me),    // 自分が出した依頼
         'inreview'     => list_inreview($me, $targetDir),        // LabPay依頼の作業中(Phase2)
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+// ---- GET: AI下読み（LabResearch）の一覧＋結果 ----
+//   ?action=research_precheck&uuid=依頼の原稿
+//   依頼者(所有者)とレビュアだけが見られる。保留中は research の bridge に問い合わせて状態・結果を取り込む。
+if ($method === 'GET' && ($_GET['action'] ?? '') === 'research_precheck') {
+    $me = require_login();
+    $uuid = (string)($_GET['uuid'] ?? '');
+    if (!is_valid_uuid($uuid)) json_error('Invalid uuid');
+    $o = read_owner($uuid);
+    if (!is_array($o)) json_error('見つかりません', 404);
+    $meUser  = $me['user'] ?? '';
+    $meEmail = strtolower(trim((string)($me['email'] ?? '')));
+    $isOwner    = ($meEmail !== '' && strtolower(trim((string)($o['email'] ?? ''))) === $meEmail);
+    $isReviewer = ($meUser !== '' && isset($o['review_request']['reviewers'][$meUser]));
+    if (!$isOwner && !$isReviewer) json_error('権限がありません', 403);
+
+    $list = read_precheck($uuid);
+    $changed = false;
+    foreach ($list as &$r) {
+        if (in_array(($r['status'] ?? ''), ['done', 'error'], true) && array_key_exists('result', $r)) continue;   // 確定済みは問い合わせない
+        $rid = (int)($r['research_id'] ?? 0);
+        if ($rid <= 0) continue;
+        list($code, $j) = research_bridge_call('result', null, ['tool' => ($r['tool'] ?? 'resume'), 'id' => $rid]);
+        if ($code === 200 && is_array($j)) {
+            $r['status'] = (string)($j['status'] ?? ($r['status'] ?? 'pending'));
+            if ($r['status'] === 'done') {
+                $r['result'] = $j['result'] ?? null;
+                if (($r['tool'] ?? '') === 'paper') {
+                    $r['sections'] = $j['sections'] ?? [];
+                    if (!empty($j['share_token'])) $r['share_token'] = (string)$j['share_token'];
+                }
+                $r['finished_at'] = (string)($j['finished_at'] ?? ($j['created_at'] ?? gmdate('c')));
+            } elseif ($r['status'] === 'error') {
+                $r['error_msg'] = (string)($j['error_msg'] ?? 'エラーが起きました');
+            }
+            $changed = true;
+        }
+    }
+    unset($r);
+    if ($changed) meta_put(precheck_path($uuid), json_encode($list, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+    // 査読は LabResearch の結果ページでも開ける（ログインすれば本人も可）
+    foreach ($list as &$r) {
+        if (($r['tool'] ?? '') === 'paper' && !empty($r['share_token'])) {
+            $r['view_url'] = 'https://research.nkmr.io/#/paper-review/r/' . $r['share_token'];
+        }
+    }
+    unset($r);
+
+    echo json_encode(['status' => 'success', 'uuid' => $uuid, 'items' => array_values($list)], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }
 

@@ -3,6 +3,7 @@
 
 import { escapeHtml, apiPost } from './subModule.js';
 import { openPersonHistory } from './personHistoryHandler.js';
+import { openResearchPrecheck } from './researchPrecheckHandler.js';
 
 // ISO文字列 → ローカルの読みやすい日時
 function fmtDate(iso){
@@ -181,6 +182,17 @@ function makeIncomingRow(opts){
       (sub ? `<span class="hist-meta hist-sub">${escapeHtml(sub)}</span>` : '') +
     `</span>`;
   row.appendChild(a);
+  // 🤖 AI下読み（LabResearch の原稿チェック/査読へ代行で回す）
+  if (typeof opts.onPrecheck === 'function'){
+    const ai = document.createElement('button');
+    ai.type = 'button';
+    ai.className = 'hist-del hist-ai';
+    ai.title = 'AIに下読みを頼む（LabResearch）';
+    ai.setAttribute('aria-label', 'AIに下読みを頼む');
+    ai.textContent = '🤖';
+    ai.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); opts.onPrecheck(); });
+    row.appendChild(ai);
+  }
   // 📇 この人への過去のチェック履歴（依頼者が分かる依頼のときだけ）
   if (typeof opts.onHistory === 'function'){
     const hist = document.createElement('button');
@@ -331,6 +343,7 @@ function renderRequestsIn(items){
       created: it.created || '',
       size: it.size,
       list, box,
+      onPrecheck: () => openResearchPrecheck({ uuid: it.uuid, canSend: true }),   // AIに下読みを頼む（LabResearch）
       onHistory: () => openPersonHistory({ req: it.uuid }),   // この依頼者への過去のチェック履歴
       onDelete: () => apiPost({ action: 'request_dismiss', uuid: it.uuid }),   // 自分の分だけ依頼から外す
     }));
@@ -359,6 +372,15 @@ function renderRequestsOut(items){
     info.className = 'req-out-info';
     info.innerHTML = `<div class="hist-title">${escapeHtml(title)}</div><div class="req-chips">${chips}</div>`;
     row.appendChild(info);
+    // 🤖 AI下読みの結果を見る（依頼者＝学生も読める。送信はレビュア側のみ）
+    const ai = document.createElement('button');
+    ai.type = 'button';
+    ai.className = 'hist-del hist-ai';
+    ai.title = 'AI下読みの結果を見る（LabResearch）';
+    ai.setAttribute('aria-label', 'AI下読みの結果を見る');
+    ai.textContent = '🤖';
+    ai.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); openResearchPrecheck({ uuid: it.uuid, canSend: false }); });
+    row.appendChild(ai);
     // 🗑 取り下げ：自分が出した依頼をキャンセル（依頼者のみ）
     const del = document.createElement('button');
     del.type = 'button';
