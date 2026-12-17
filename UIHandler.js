@@ -187,11 +187,11 @@ export function updateButtons() {
         if (!appState.isCheckerMode && !appState.staticMode && document.body.classList.contains('is-phone')) {
             setHidden('downloadPdf', true);
             setHidden('staticMode', true);
-            setHidden('shareReview', true);
             setHidden('requestCurrent', true);
             setHidden('userMenu', true);
             setHidden('viewFabs', true);     // 文字起こし/まとめは縦フロート側に集約
             setHidden('deleteReview', true); // 録音直後の誤削除防止（削除はページ表示/PCから）
+            // 共有ボタンは残す（チェックが終わったら相手に渡すため）。作成者のみ表示は上の分岐で設定済み。
         }
     }
 

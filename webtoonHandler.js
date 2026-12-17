@@ -52,9 +52,12 @@ const state = {
   mode: 'check',           // 'check'=チェックして録る / 'play'=閲覧(視線追従オートスクロール再生)
   container: null,
   fab: null,
-  checkFabs: null,         // チェック中の縦フロート（録音/手書き⇄スクロール/鉛筆⇄消しゴム/戻す/ページ/利き手）
-  recBtn: null,            // フロートの録音ボタン（状態反映用）
-  modeBtn: null,           // フロートの手書き⇄スクロールボタン（状態反映用）
+  recFab: null,            // 画面最上部の録音ボタン（触りにくい位置）
+  checkFabs: null,         // 右端(左利きは左端)の主操作列（手書き⇄スクロール/鉛筆⇄消しゴム/戻す）
+  cornerFabs: null,        // 左下(左利きは右下)の隅ボタン（利き手/ページ）
+  recBtn: null,            // 録音ボタン本体（状態反映用）
+  modeBtn: null,           // 手書き⇄スクロールボタン（状態反映用）
+  penBtn: null,            // 鉛筆⇄消しゴムボタン（手書き時のみ表示）
   playFabs: null,          // 再生中の右端縦フロート（再生/吹き出し/文字起こし/まとめ）
   bubble: null,            // 発話の吹き出し（再生同期）
   bubbleBody: null,
@@ -96,28 +99,41 @@ function ensureStyle() {
     color:#b8b8bd; font-size:13px;}
   .wt-img{display:block; width:100%; height:100%; object-fit:fill; background:#fff;}
   .wt-ink{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:hidden;}
-  /* チェック中の右端（左利きは左端）縦フロート：録音/手書き⇄スクロール/鉛筆⇄消しゴム/戻す/ページ/利き手 */
-  .wt-checkfabs{position:fixed; right:10px; top:50%; transform:translateY(-50%); z-index:61;
-    display:flex; flex-direction:column; align-items:center; gap:9px;}
-  .wt-checkfabs.on-left{right:auto; left:10px;}
-  .wt-checkfabs button{appearance:none; border:none; cursor:pointer; width:56px; height:56px;
-    border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center;
-    gap:1px; color:#fff; background:rgba(40,40,46,.88); box-shadow:0 3px 10px rgba(0,0,0,.35);
+  /* スマホ縦読みチェックは上部ツールバーを隠し、操作はすべてフロートに集約する */
+  body.wt-check-phone .toolbar{display:none !important;}
+  /* 共通の丸ボタン */
+  .wt-fabbtn{appearance:none; border:none; cursor:pointer; border-radius:50%;
+    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
+    color:#fff; background:rgba(40,40,46,.88); box-shadow:0 3px 10px rgba(0,0,0,.35);
     line-height:1.0; -webkit-tap-highlight-color:transparent;}
-  .wt-checkfabs button:active{transform:scale(.95);}
-  .wt-checkfabs button .ic{font-size:21px;}
-  .wt-checkfabs button .lab{font-size:9px; font-weight:600; margin-top:1px;}
+  .wt-fabbtn:active{transform:scale(.95);}
+  .wt-fabbtn .ic{font-size:21px;}
+  .wt-fabbtn .lab{font-size:9px; font-weight:600; margin-top:1px;}
+  /* 録音：画面の一番上の中央（触りにくい位置）。録音中は赤。 */
+  .wt-rec-top{position:fixed; top:6px; left:50%; transform:translateX(-50%); z-index:62;
+    width:50px; height:50px;}
+  .wt-rec-top:active{transform:translateX(-50%) scale(.95);}
+  .wt-rec-top.is-rec{background:rgba(214,40,40,.95);}
+  /* よく使う操作：右端中央（左利きは左端）＝手書き⇄スクロール・鉛筆⇄消しゴム・戻す */
+  .wt-checkfabs{position:fixed; right:10px; top:50%; transform:translateY(-50%); z-index:61;
+    display:flex; flex-direction:column; align-items:center; gap:10px;}
+  .wt-checkfabs.lh{right:auto; left:10px;}
+  .wt-checkfabs .wt-fabbtn{width:56px; height:56px;}
   .wt-checkfabs .wt-mode{width:64px; height:64px;}                   /* 手書き⇄スクロールは大きめ */
   .wt-checkfabs .wt-mode .ic{font-size:25px;}
   .wt-checkfabs .wt-mode.is-draw{background:rgba(214,40,40,.92);}    /* 手書き中＝赤 */
   .wt-checkfabs .wt-mode.is-scroll{background:rgba(40,110,210,.92);} /* スクロール中＝青 */
-  .wt-checkfabs .wt-rec.is-rec{background:rgba(214,40,40,.95);}      /* 録音中＝赤 */
-  .wt-checkfabs .wt-hand{width:42px; height:42px; background:rgba(60,60,68,.82);}
-  .wt-checkfabs .wt-hand .ic{font-size:18px;}
+  /* たまに使う操作：左下（左利きは右下）＝利き手・ページ。触りにくい隅に小さく。 */
+  .wt-cornerfabs{position:fixed; left:10px; bottom:14px; z-index:61;
+    display:flex; flex-direction:column-reverse; align-items:center; gap:8px;}
+  .wt-cornerfabs.lh{left:auto; right:10px;}
+  .wt-cornerfabs .wt-fabbtn{width:44px; height:44px; background:rgba(60,60,68,.82);}
+  .wt-cornerfabs .wt-fabbtn .ic{font-size:17px;}
+  .wt-cornerfabs .wt-fabbtn .lab{font-size:8px;}
   /* 再生中：右端（左利きは左端）の縦フロート（再生/吹き出し/文字起こし/まとめ） */
   .wt-playfabs{position:fixed; right:10px; top:50%; transform:translateY(-50%); z-index:61;
     display:flex; flex-direction:column; gap:10px;}
-  .wt-playfabs.on-left{right:auto; left:10px;}
+  .wt-playfabs.lh{right:auto; left:10px;}
   .wt-playfabs button{appearance:none; border:none; cursor:pointer; width:56px; height:56px; border-radius:50%;
     display:flex; align-items:center; justify-content:center; font-size:22px; color:#fff;
     background:rgba(40,40,46,.88); box-shadow:0 3px 10px rgba(0,0,0,.35); -webkit-tap-highlight-color:transparent;}
@@ -177,6 +193,7 @@ export function enterWebtoon() {
   state.touches.clear();
   window.addEventListener('pr:ui', onWtUi);   // 録音開始/終了など外部の状態変化をフロートに反映
   try { updateButtons(); } catch {}   // ＜前/次＞ を隠す等、ツールバーを縦読み用に
+  syncWtCheckPhoneClass();   // 先に印を付ける＝チェック時はツールバーが隠れた状態で上端を測れる
   positionContainer();
   // 通常ビューを隠す（pdfSVG はそのまま＝状態保持）
   const pc = document.getElementById('pdf-container');
@@ -237,7 +254,9 @@ export function exitWebtoon() {
   clearStrips();
   if (state.container) state.container.style.display = 'none';
   if (state.fab) state.fab.style.display = 'none';
+  if (state.recFab) state.recFab.style.display = 'none';
   if (state.checkFabs) state.checkFabs.style.display = 'none';
+  if (state.cornerFabs) state.cornerFabs.style.display = 'none';
   if (state.playFabs) state.playFabs.style.display = 'none';
   if (state.bubble) state.bubble.style.display = 'none';
 
@@ -1045,17 +1064,21 @@ function buildPlayFabs() {
 }
 
 // ============================================================================
-// 画面に浮くボタン（チェック中の縦フロート）
+// 画面に浮くボタン（チェック中・スマホ縦読み）
 // ============================================================================
-// スマホのチェックモードのとき、上のツールバーの代わりに右端（左利きは左端）へ
-// 縦1列の大ボタンを出す：録音(一番上)／手書き⇄スクロール／鉛筆⇄消しゴム／戻す／ページ／利き手。
-// （PC/マウスは touchMode に左右されず常に描けるので不要。右下には録音経過時間を CSS で表示。）
+// 上のツールバーは隠し（CSS wt-check-phone）、操作をすべてフロートに置く:
+//   - 録音            … 画面の一番上の中央（触りにくい位置）
+//   - 手書き⇄スクロール / 鉛筆⇄消しゴム（手書き時のみ）/ 戻す … 右端中央（左利きは左端＝親指で届く位置）
+//   - 利き手 / ページ … 左下（左利きは右下＝触りにくい隅）
+// PC/マウスは touchMode に関係なく常に描けるので出さない。
 const HAND_KEY = 'wtLefthand';
 function isLefthand() { return localStorage.getItem(HAND_KEY) === '1'; }
 function applyHandedness() {
   const left = isLefthand();
-  if (state.checkFabs) state.checkFabs.classList.toggle('on-left', left);
-  if (state.playFabs)  state.playFabs.classList.toggle('on-left', left);
+  // lh クラスで各群が左右入れ替わる（主列: 右↔左 / 隅: 左下↔右下 / 再生列: 右↔左）
+  if (state.checkFabs)  state.checkFabs.classList.toggle('lh', left);
+  if (state.cornerFabs) state.cornerFabs.classList.toggle('lh', left);
+  if (state.playFabs)   state.playFabs.classList.toggle('lh', left);
 }
 
 // 録音の開始/終了（上部の本物のボタンを叩いて既存処理を再利用）
@@ -1066,35 +1089,47 @@ function toggleRecord() {
   document.getElementById('recordLocal')?.click();  // 未ログイン時のフォールバック
 }
 
+function mkFab(id, icon, lab, title) {
+  const b = document.createElement('button');
+  b.className = 'wt-fabbtn'; b.id = id; b.title = title;
+  b.innerHTML = `<span class="ic">${icon}</span>` + (lab ? `<span class="lab">${lab}</span>` : '');
+  return b;
+}
+
 function buildFab() {
   buildCheckFabs();
 }
 
 function buildCheckFabs() {
   const phone = document.body.classList.contains('is-phone');
-  if (state.mode !== 'check' || !phone) { if (state.checkFabs) state.checkFabs.style.display = 'none'; return; }
+  if (state.mode !== 'check' || !phone) {
+    if (state.recFab)    state.recFab.style.display = 'none';
+    if (state.checkFabs) state.checkFabs.style.display = 'none';
+    if (state.cornerFabs) state.cornerFabs.style.display = 'none';
+    return;
+  }
   if (!state.checkFabs) {
-    const wrap = document.createElement('div');
-    wrap.className = 'wt-checkfabs';
-    wrap.id = 'wtCheckFabs';
-    const mk = (cls, id, icon, lab, title) => {
-      const b = document.createElement('button');
-      b.className = cls; b.id = id; b.title = title;
-      b.innerHTML = `<span class="ic">${icon}</span>` + (lab ? `<span class="lab">${lab}</span>` : '');
-      wrap.appendChild(b); return b;
-    };
-    const recBtn  = mk('wt-rec',  'wtRecBtn',  '●',  '録音',   'サーバー録音の開始 / 終了');
-    const modeBtn = mk('wt-mode', 'wtModeBtn', '✍️', '手書き', '手書き ⇄ スクロール');
-    const penBtn  = mk('wt-pen',  'wtPenBtn',  '🖊️', '鉛筆',   '鉛筆 ⇄ 消しゴム');
-    const undoBtn = mk('wt-undo', 'wtUndoBtn', '↩️', '戻す',   '直前の書き込みを戻す');
-    const pageBtn = mk('wt-page', 'wtPageBtn', '📄', 'ページ', '通常のページ表示に戻る');
-    const handBtn = mk('wt-hand', 'wtHandBtn', '🫱', '利き手', '利き手（ボタンを左右へ）');
-    document.body.appendChild(wrap);
-    state.checkFabs = wrap;
-    state.recBtn = recBtn;
-    state.modeBtn = modeBtn;
-
+    // 録音：一番上の中央
+    const recBtn = mkFab('wtRecBtn', '●', '録音', 'サーバー録音の開始 / 終了');
+    recBtn.classList.add('wt-rec-top');
     recBtn.addEventListener('click', () => { toggleRecord(); });   // 反映は pr:ui で
+    document.body.appendChild(recBtn);
+    state.recFab = recBtn;
+    state.recBtn = recBtn;
+
+    // 主操作列：右端中央
+    const col = document.createElement('div');
+    col.className = 'wt-checkfabs';
+    col.id = 'wtCheckFabs';
+    const modeBtn = mkFab('wtModeBtn', '✍️', '手書き', '手書き ⇄ スクロール'); modeBtn.classList.add('wt-mode');
+    const penBtn  = mkFab('wtPenBtn',  '🖊️', '鉛筆',   '鉛筆 ⇄ 消しゴム');
+    const undoBtn = mkFab('wtUndoBtn', '↩️', '戻す',   '直前の書き込みを戻す');
+    col.append(modeBtn, penBtn, undoBtn);
+    document.body.appendChild(col);
+    state.checkFabs = col;
+    state.modeBtn = modeBtn;
+    state.penBtn = penBtn;
+
     modeBtn.addEventListener('click', () => {
       const next = (appState.touchMode === 'draw') ? 'move' : 'draw';
       setTouchMode(next);
@@ -1103,6 +1138,17 @@ function buildCheckFabs() {
     });
     penBtn.addEventListener('click', () => { toggleDrawingMode(); updateCheckFabs(); });
     undoBtn.addEventListener('click', () => { webtoonUndo(); });
+
+    // 隅の操作：左下（利き手・ページ）
+    const corner = document.createElement('div');
+    corner.className = 'wt-cornerfabs';
+    corner.id = 'wtCornerFabs';
+    const pageBtn = mkFab('wtPageBtn', '📄', 'ページ', '通常のページ表示に戻る');
+    const handBtn = mkFab('wtHandBtn', '🫱', '利き手', '利き手（ボタンを左右に入れ替え）');
+    corner.append(pageBtn, handBtn);   // column-reverse なので画面では ページが下・利き手が上
+    document.body.appendChild(corner);
+    state.cornerFabs = corner;
+
     pageBtn.addEventListener('click', () => { toggleWebtoon(); });
     handBtn.addEventListener('click', () => {
       try { localStorage.setItem(HAND_KEY, isLefthand() ? '0' : '1'); } catch {}
@@ -1110,14 +1156,14 @@ function buildCheckFabs() {
       updateCheckFabs();
     });
   }
+  state.recFab.style.display = 'flex';
   state.checkFabs.style.display = 'flex';
+  state.cornerFabs.style.display = 'flex';
   applyHandedness();
   updateCheckFabs();
 }
 
 function updateCheckFabs() {
-  const wrap = state.checkFabs;
-  if (!wrap) return;
   // 録音（●＝待機 / ■＝停止）
   const rec = state.recBtn;
   if (rec) {
@@ -1129,8 +1175,8 @@ function updateCheckFabs() {
   }
   // 手書き⇄スクロール（色と文字で現在のモードを表示＝押すと反対へ）
   const mode = state.modeBtn;
+  const drawing = (appState.touchMode === 'draw');
   if (mode) {
-    const drawing = (appState.touchMode === 'draw');
     mode.classList.toggle('is-draw', drawing);
     mode.classList.toggle('is-scroll', !drawing);
     const ic = mode.querySelector('.ic'), lb = mode.querySelector('.lab');
@@ -1140,16 +1186,17 @@ function updateCheckFabs() {
       ? '手書き中：指1本で描く（押すとスクロールに切替）'
       : 'スクロール中：指でスクロール（押すと手書きに切替）';
   }
-  // 鉛筆⇄消しゴム
-  const pen = wrap.querySelector('#wtPenBtn');
+  // 鉛筆⇄消しゴム：手書きモードのときだけ表示
+  const pen = state.penBtn;
   if (pen) {
+    pen.style.display = drawing ? 'flex' : 'none';
     const erasing = (appState.drawingMode === DrawingMode.ERASING);
     const ic = pen.querySelector('.ic'), lb = pen.querySelector('.lab');
     if (ic) ic.textContent = erasing ? '🧽' : '🖊️';
     if (lb) lb.textContent = erasing ? '消す' : '鉛筆';
   }
   // 利き手アイコン
-  const hand = wrap.querySelector('#wtHandBtn');
+  const hand = state.cornerFabs?.querySelector('#wtHandBtn');
   if (hand) { const ic = hand.querySelector('.ic'); if (ic) ic.textContent = isLefthand() ? '🫲' : '🫱'; }
 }
 
