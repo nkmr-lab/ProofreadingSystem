@@ -14,7 +14,10 @@ export function updateButtons() {
     setHidden('staticMode', true);
     setHidden('requestCurrent', true);
     setHidden('webtoonToggle', true);   // 縦読みトグルは既定で隠す（チェックモードでのみ出す）
+    setHidden('personHistory', true);   // 「この人の履歴」は既定で隠す（依頼のチェック中/閲覧中で出す）
     if( appState.isCheckerMode == false ){
+        // 閲覧（結果を見ている）＝ログイン済みならこの人の履歴を出す（結果uuidから依頼者を逆引き）
+        setHidden('personHistory', !(appState.loggedIn && appState.uuid));
         setDashboardHidden(true);   // 閲覧時はダッシュボードを隠す
         setHidden('downloadPdf', false);   // PDFダウンロードは閲覧時に出す（共有された校正なのでDL可）
         setHidden('staticMode', false);    // 静的モードボタンは閲覧時に出す
@@ -98,6 +101,7 @@ export function updateButtons() {
             setHidden('drawing-mode', false);
             setHidden('undo', false);
             setHidden('webtoonToggle', false);   // チェックモード（PDF読込・非viewOnly）で縦読みトグルを出す
+            setHidden('personHistory', !appState.reqUuid);   // 依頼のチェック中は「この人の履歴」を出す
 
             setHidden('prev-page', false);
             setHidden('next-page', false);

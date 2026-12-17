@@ -19,6 +19,14 @@ import { hud, hudEnabled } from './debugHud.js';
 import { setDebugEnabled } from './debugOverlay.js';
 import { initRequestUI, openRequestForCurrent, loadRequestForCheck, loadInReviewForCheck, loadReviewForRecheck } from './requestHandler.js';
 import { initWebtoon, isWebtoonActive, webtoonUndo } from './webtoonHandler.js';
+import { openPersonHistory, maybeOpenPersonFromQuery } from './personHistoryHandler.js';
+
+// 「この人の過去のチェック履歴」を、今の文脈（依頼 or 結果）で開く。
+export function openPersonHistoryForCurrent(){
+  if (appState.isCheckerMode && appState.reqUuid) openPersonHistory({ req: appState.reqUuid });
+  else if (appState.uuid) openPersonHistory({ result: appState.uuid });
+  else openPersonHistory({});
+}
 
 document.addEventListener('keydown', (event) => keydownEvent(event));
 
@@ -41,6 +49,7 @@ document.getElementById('recordStop')?.addEventListener('click', stopRecording);
 document.getElementById('recordPause')?.addEventListener('click', togglePauseRecording);
 document.getElementById('deleteReview')?.addEventListener('click', () => deleteReviewFromServer(appState.uuid));
 document.getElementById('shareReview')?.addEventListener('click', openShareDialog);
+document.getElementById('personHistory')?.addEventListener('click', openPersonHistoryForCurrent);
 document.getElementById('requestCurrent')?.addEventListener('click', () => openRequestForCurrent());
 document.getElementById('downloadPdf')?.addEventListener('click', downloadCurrentPdf);
 
@@ -177,6 +186,7 @@ if (_recheckParam) {
   await loadDataFromServer(appState.uuid);
 } else {
   initFileInputButton();
+  maybeOpenPersonFromQuery();     // /?person=<email> なら人ごとのチェック履歴を全画面で開く
   await maybeLoadFromHandoff();   // LabPay からの原稿受け取り
   if (!getUploadedPDFFile()) loadMyHistory();   // ホーム：依頼/共有/履歴（原稿を受け取ったら出さない）
   bindHistoryReload();           // ホーム：🔄 届いた依頼を再読み込み

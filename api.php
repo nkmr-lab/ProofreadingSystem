@@ -173,6 +173,20 @@ function list_my_reviews($filesDir, $me) {
     return $items;
 }
 
+// 結果uuidのチェックまとめ（summary.json）を読む。無ければ null。
+function read_summary_points($uuid) {
+    if (!is_valid_uuid($uuid)) return null;
+    $f = meta_dir() . $uuid . '.summary.json';
+    if (!is_file($f)) return null;
+    $d = json_decode(@file_get_contents($f), true);
+    if (!is_array($d)) return null;
+    return [
+        'points'    => array_values(array_filter((array)($d['points'] ?? []), 'is_string')),
+        'overall'   => (string)($d['overall'] ?? ''),
+        'generated' => (string)($d['generated'] ?? ''),
+    ];
+}
+
 // 依頼したチェック一覧（自分が作成した review_request）。各レビュアーの状態付き。
 function list_requests_out($filesDir, $me) {
     $meEmail = strtolower(trim($me['email'] ?? ''));
@@ -893,6 +907,69 @@ if ($method === 'GET' && ($_GET['action'] ?? '') === 'mine') {
         'requests_in'  => list_requests_in($targetDir, $me),     // 自分に来た依頼(未対応)
         'requests_out' => list_requests_out($targetDir, $me),    // 自分が出した依頼
         'inreview'     => list_inreview($me, $targetDir),        // LabPay依頼の作業中(Phase2)
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+// ---- GET: ある「人（依頼者）」への自分のチェック履歴（MTG記録風）----
+//   ?action=person_history &(email=... | req=依頼uuid | result=結果uuid)
+//   依頼者ごとに、自分が被依頼者として行ったチェックを新しい順でまとめる。
+//   他レビュアーのチェック内容（まとめ）は出さず、名前と状態だけ＝個人情報の露出を抑える。
+//   対象は「自分が被依頼者の原稿」だけなので、関係のない人は見えない。
+if ($method === 'GET' && ($_GET['action'] ?? '') === 'person_history') {
+    $me = require_login();
+    $meUser = $me['user'] ?? '';
+    $email = strtolower(trim($_GET['email'] ?? ''));
+    $name = '';
+
+    // req / result から依頼者 email を解決
+    if ($email === '' && is_valid_uuid($_GET['req'] ?? '')) {
+        $o = read_owner($_GET['req']);
+        if (is_array($o)) { $email = strtolower(trim($o['email'] ?? '')); $name = $o['name'] ?? ''; }
+    }
+    if ($email === '' && is_valid_uuid($_GET['result'] ?? '')) {
+        $res = $_GET['result'];
+        foreach (iter_owner_metas() as [$u, $o]) {
+            if (!isset($o['review_request'])) continue;
+            foreach (($o['review_request']['reviewers'] ?? []) as $r) {
+                if (($r['result_uuid'] ?? '') === $res) { $email = strtolower(trim($o['email'] ?? '')); $name = $o['name'] ?? ''; break 2; }
+            }
+        }
+    }
+    if ($email === '') json_error('人を特定できませんでした', 404);
+
+    $items = [];
+    foreach (iter_owner_metas() as [$u, $o]) {
+        if (!isset($o['review_request'])) continue;
+        if (strtolower(trim($o['email'] ?? '')) !== $email) continue;
+        if (!is_file($targetDir . $u . '.pdf')) continue;
+        $rr = $o['review_request'];
+        $mine = $rr['reviewers'][$meUser] ?? null;
+        if (!is_array($mine)) continue;   // 自分が被依頼者の原稿だけ＝自分の履歴
+        if ($name === '') $name = $o['name'] ?? '';
+        $resUuid = $mine['result_uuid'] ?? null;
+        $others = [];
+        foreach (($rr['reviewers'] ?? []) as $user => $r) {
+            if ($user === $meUser) continue;
+            $others[] = ['name' => $r['name'] ?? $user, 'status' => $r['status'] ?? 'pending'];
+        }
+        $items[] = [
+            'reqUuid'    => $u,
+            'title'      => $o['title'] ?? '',
+            'message'    => $rr['message'] ?? '',
+            'created'    => $rr['created'] ?? ($o['created'] ?? ''),
+            'myStatus'   => $mine['status'] ?? 'pending',
+            'resultUuid' => (is_string($resUuid) && is_valid_uuid($resUuid)) ? $resUuid : null,
+            'at'         => $mine['at'] ?? null,
+            'summary'    => (is_string($resUuid)) ? read_summary_points($resUuid) : null,   // {points,overall,generated} or null
+            'others'     => $others,
+        ];
+    }
+    usort($items, fn($a, $b) => strcmp((string)$b['created'], (string)$a['created']));   // 新しい順
+    echo json_encode([
+        'status' => 'success',
+        'person' => ['email' => $email, 'name' => $name],
+        'items'  => $items,
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     exit;
 }

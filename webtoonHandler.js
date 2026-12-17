@@ -18,6 +18,7 @@ import { calculateMedianPressure } from './subModule.js';
 import { updateButtons, toggleDrawingMode } from './UIHandler.js';
 import { setTouchMode } from './inputHandler.js';
 import { getCaptionAt } from './transcriptHandler.js';
+import { openPersonHistory } from './personHistoryHandler.js';
 import {
   DrawingMode,
   getWidthFromPressure,
@@ -1144,12 +1145,16 @@ function buildCheckFabs() {
     corner.className = 'wt-cornerfabs';
     corner.id = 'wtCornerFabs';
     const pageBtn = mkFab('wtPageBtn', '📄', 'ページ', '通常のページ表示に戻る');
+    const histBtn = mkFab('wtHistBtn', '📇', '履歴',   'この人への過去のチェック履歴');
     const handBtn = mkFab('wtHandBtn', '🫱', '利き手', '利き手（ボタンを左右に入れ替え）');
-    corner.append(pageBtn, handBtn);   // column-reverse なので画面では ページが下・利き手が上
+    corner.append(pageBtn, histBtn, handBtn);   // column-reverse なので画面では ページが下・利き手が上
     document.body.appendChild(corner);
     state.cornerFabs = corner;
 
     pageBtn.addEventListener('click', () => { toggleWebtoon(); });
+    histBtn.addEventListener('click', () => {
+      openPersonHistory(appState.reqUuid ? { req: appState.reqUuid } : { result: appState.uuid });
+    });
     handBtn.addEventListener('click', () => {
       try { localStorage.setItem(HAND_KEY, isLefthand() ? '0' : '1'); } catch {}
       applyHandedness();

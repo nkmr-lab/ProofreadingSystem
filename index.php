@@ -28,6 +28,7 @@ $logoutUrl = nkmrauth_logout_url();
 <body id="bodyContent" data-checker="<?php echo isset($_GET['uuid']) ? '0' : '1'; ?>" data-loggedin="<?php echo $me ? '1' : '0'; ?>">
 <div class="toolbar">
 <input type="button" id='homeButton' class="btn btn--icon" onclick="location.href='/'" value="🏚️">
+<button id="personHistory" class="btn btn--neutral btn--hoverlabel" style="display:none;" title="この人への過去のチェック履歴">📇<span class="btn-label"> 履歴</span></button>
 <button id="shareReview" class="btn btn--primary btn--hoverlabel" style="display:none;" title="共有">🔗<span class="btn-label"> 共有</span></button>
 <button id="deleteReview" class="btn btn--danger btn--hoverlabel" style="display:none;" title="削除">🗑️<span class="btn-label">削除</span></button>
 <?php if ($me): ?>
