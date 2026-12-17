@@ -17,6 +17,7 @@ import { generateSVGPath } from './htmlHandler.js';
 import { calculateMedianPressure } from './subModule.js';
 import { updateButtons, toggleDrawingMode } from './UIHandler.js';
 import { setTouchMode } from './inputHandler.js';
+import { togglePauseRecording } from './recordingHandler.js';
 import { getCaptionAt } from './transcriptHandler.js';
 import { openPersonHistory } from './personHistoryHandler.js';
 import {
@@ -58,6 +59,7 @@ const state = {
   cornerFabs: null,        // 左下(左利きは右下)の隅ボタン（利き手/ページ）
   recBtn: null,            // 録音ボタン本体（状態反映用）
   modeBtn: null,           // 手書き⇄スクロールボタン（状態反映用）
+  micBtn: null,            // マイクON/OFFボタン（録音中のみ表示・一時停止に連動）
   penBtn: null,            // 鉛筆⇄消しゴムボタン（手書き時のみ表示）
   playFabs: null,          // 再生中の右端縦フロート（再生/吹き出し/文字起こし/まとめ）
   bubble: null,            // 発話の吹き出し（再生同期）
@@ -124,6 +126,8 @@ function ensureStyle() {
   .wt-checkfabs .wt-mode .ic{font-size:25px;}
   .wt-checkfabs .wt-mode.is-draw{background:rgba(214,40,40,.92);}    /* 手書き中＝赤 */
   .wt-checkfabs .wt-mode.is-scroll{background:rgba(40,110,210,.92);} /* スクロール中＝青 */
+  .wt-checkfabs .wt-mic{background:rgba(214,40,40,.92);}             /* マイクON＝録音中＝赤 */
+  .wt-checkfabs .wt-mic.is-off{background:rgba(90,90,98,.92);}       /* マイクOFF＝ミュート＝灰 */
   /* たまに使う操作：左下（左利きは右下）＝利き手・ページ。触りにくい隅に小さく。 */
   .wt-cornerfabs{position:fixed; left:10px; bottom:14px; z-index:61;
     display:flex; flex-direction:column-reverse; align-items:center; gap:8px;}
@@ -1123,12 +1127,14 @@ function buildCheckFabs() {
     col.className = 'wt-checkfabs';
     col.id = 'wtCheckFabs';
     const modeBtn = mkFab('wtModeBtn', '✍️', '手書き', '手書き ⇄ スクロール'); modeBtn.classList.add('wt-mode');
+    const micBtn  = mkFab('wtMicBtn',  '🎙️', '録音中', 'マイク ON / OFF（OFFの間は録音しない）'); micBtn.classList.add('wt-mic');
     const penBtn  = mkFab('wtPenBtn',  '🖊️', '鉛筆',   '鉛筆 ⇄ 消しゴム');
     const undoBtn = mkFab('wtUndoBtn', '↩️', '戻す',   '直前の書き込みを戻す');
-    col.append(modeBtn, penBtn, undoBtn);
+    col.append(modeBtn, micBtn, penBtn, undoBtn);
     document.body.appendChild(col);
     state.checkFabs = col;
     state.modeBtn = modeBtn;
+    state.micBtn = micBtn;
     state.penBtn = penBtn;
 
     modeBtn.addEventListener('click', () => {
@@ -1137,6 +1143,8 @@ function buildCheckFabs() {
       syncTouchAction();
       updateCheckFabs();
     });
+    // マイク ON/OFF＝既存の一時停止（音声を止め、タイムラインの時計も止めるので再生とズレない）。
+    micBtn.addEventListener('click', () => { togglePauseRecording(); updateCheckFabs(); });
     penBtn.addEventListener('click', () => { toggleDrawingMode(); updateCheckFabs(); });
     undoBtn.addEventListener('click', () => { webtoonUndo(); });
 
@@ -1190,6 +1198,17 @@ function updateCheckFabs() {
     mode.title = drawing
       ? '手書き中：指1本で描く（押すとスクロールに切替）'
       : 'スクロール中：指でスクロール（押すと手書きに切替）';
+  }
+  // マイク ON/OFF：録音中だけ表示。OFF（＝一時停止中）は灰色＋🔇。
+  const mic = state.micBtn;
+  if (mic) {
+    const recording = !!appState.isRecording;
+    mic.style.display = recording ? 'flex' : 'none';
+    const off = !!appState.isPaused;
+    mic.classList.toggle('is-off', off);
+    const ic = mic.querySelector('.ic'), lb = mic.querySelector('.lab');
+    if (ic) ic.textContent = off ? '🔇' : '🎙️';
+    if (lb) lb.textContent = off ? 'ミュート' : '録音中';
   }
   // 鉛筆⇄消しゴム：手書きモードのときだけ表示
   const pen = state.penBtn;
