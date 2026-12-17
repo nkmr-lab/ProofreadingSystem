@@ -52,14 +52,19 @@ async function generate(force = false){
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'check_summary', uuid, force: force ? 1 : 0 }),
     });
-    const d = await res.json();
-    if (d.status !== 'success' || !d.summary) throw new Error(d.message || '失敗しました');
+    const d = await res.json().catch(() => ({}));
+    if (res.status === 422){   // 文字起こしがまだ＝失敗ではない。録音は無事。
+      alert('まとめは文字起こしができてから作れます。少し待ってから、もう一度お試しください。\n（録音と手書きは保存済みです）');
+      btnEl.textContent = old;
+      return;
+    }
+    if (d.status !== 'success' || !d.summary) throw new Error(d.message || 'まとめを作れませんでした');
     data = d.summary; loaded = true;
     render();
     panel.show(true);
     btnEl.textContent = '🗒️ チェックのまとめ';
   } catch (e) {
-    alert('チェックのまとめに失敗: ' + (e.message || e));
+    alert('チェックのまとめを作れませんでした: ' + (e.message || e) + '\n（録音と手書きは保存済みです）');
     btnEl.textContent = old;
   } finally {
     btnEl.disabled = false;

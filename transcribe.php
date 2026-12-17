@@ -260,6 +260,11 @@ if (!can_view_review($owner, $me)) j_err('閲覧権限がありません', 403);
 
 $rawFile = $metaDir . $uuid . '.whisper.json';   // whisper 生応答のキャッシュ（時刻用）
 $gptFile = $metaDir . $uuid . '.gpt.json';       // gpt-4o-transcribe 本文のキャッシュ（本文用）
+// 生成中マーカー。長尺の文字起こしは時間がかかりゲートウェイが504を返すことがあるが、
+// 生成自体は裏で完遂する。閲覧側はこのマーカーを見て「準備中」を表示し、完了までGETでポーリングする。
+// （録音は失敗していないのに「文字起こし失敗」と見えて削除される事故を防ぐため。）
+$lockFile   = $metaDir . $uuid . '.transcribing';
+$lock_fresh = (is_file($lockFile) && (time() - (int)@filemtime($lockFile) < 1800));   // 30分以内なら生成中
 
 // ---- GET: 既存があれば返す（両方あればハイブリッド、whisperのみなら旧方式）----
 if ($method === 'GET') {
@@ -269,7 +274,8 @@ if ($method === 'GET') {
         if (is_array($raw) && is_array($gpt) && trim($gpt['text'] ?? '') !== '') respond_from_hybrid($raw, $gpt['text'], $me);
         if (is_array($raw)) respond_from_raw($raw, $me);   // gpt未生成の旧キャッシュはwhisperで
     }
-    echo json_encode(['status' => 'success', 'has' => false, 'segments' => []], JSON_UNESCAPED_UNICODE);
+    // 未完成：生成中マーカーがあれば processing（閲覧側はポーリングで待つ）、無ければ idle。
+    echo json_encode(['status' => 'success', 'has' => false, 'state' => ($lock_fresh ? 'processing' : 'idle'), 'segments' => []], JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -282,6 +288,16 @@ if ($method === 'POST') {
         if (is_array($raw) && is_array($gpt) && trim($gpt['text'] ?? '') !== '') respond_from_hybrid($raw, $gpt['text'], $me);
         if (is_array($raw)) respond_from_raw($raw, $me);
     }
+
+    // 既に別リクエストが生成中なら、二重起動（＝二重課金）を避けて「準備中」を返す。
+    if (!$force && $lock_fresh) {
+        echo json_encode(['status' => 'success', 'has' => false, 'state' => 'processing', 'segments' => []], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+    // 生成開始マーカーを置き、クライアントが504等で切断しても最後まで生成しきる。
+    @file_put_contents($lockFile, (string)time(), LOCK_EX);
+    register_shutdown_function(function () use ($lockFile) { @unlink($lockFile); });
+    @ignore_user_abort(true);
 
     $cfg = local_config();
     $OPENAI_KEY = (string)($cfg['openai_key'] ?? '');

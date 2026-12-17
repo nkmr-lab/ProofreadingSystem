@@ -191,6 +191,7 @@ export function updateButtons() {
             setHidden('requestCurrent', true);
             setHidden('userMenu', true);
             setHidden('viewFabs', true);     // 文字起こし/まとめは縦フロート側に集約
+            setHidden('deleteReview', true); // 録音直後の誤削除防止（削除はページ表示/PCから）
         }
     }
 

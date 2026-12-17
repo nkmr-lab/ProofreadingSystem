@@ -106,7 +106,7 @@ async function autoEnterWebtoonWhenReady() {
 // 校正の削除（作成者のみ。サーバ側でも権限チェック）。
 export async function deleteReviewFromServer(_uuid){
   if (!_uuid) return;
-  if (!confirm('この校正（PDF・音声・手書き）を削除します。元に戻せません。よろしいですか？')) return;
+  if (!confirm('⚠️ 録音・手書きはサーバに正常に保存されています。\n文字起こしやまとめが「準備中」でも、録音が消えたわけではありません。\n\nこのチェック（PDF・音声・手書き）を本当に削除しますか？ 元に戻せません。')) return;
   try {
     const res = await fetch('api.php', {
       method: 'POST',

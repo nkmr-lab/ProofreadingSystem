@@ -30,6 +30,36 @@ export function initTranscriptUI(){
   });
 }
 
+let polling = false;
+
+// 生成完了までGETで静かに待つ（長尺はサーバ側で時間がかかる＝504でも裏で継続している）。
+// 失敗扱いのalertは出さない＝「録音が壊れた」という誤解を生まないため。
+async function pollUntilReady(uuid, { maxMs = 10 * 60 * 1000, everyMs = 5000 } = {}){
+  if (polling) return false;
+  polling = true;
+  const t0 = Date.now();
+  try {
+    while (Date.now() - t0 < maxMs){
+      await new Promise(r => setTimeout(r, everyMs));
+      try {
+        const res = await fetch('transcribe.php?uuid=' + encodeURIComponent(uuid));
+        if (!res.ok) continue;
+        const d = await res.json();
+        if (d.has && Array.isArray(d.segments) && d.segments.length){
+          segments = d.segments;
+          renderCaptions();
+          if (btnEl) btnEl.textContent = '📝 文字起こし';
+          panel.show(true);
+          return true;
+        }
+        // state==='processing' はまだ生成中＝待つ
+      } catch (_) { /* 一時的な失敗は無視して待つ */ }
+    }
+  } finally { polling = false; }
+  if (btnEl) btnEl.textContent = '📝 文字起こし（準備中…）';   // 時間切れ：失敗ではなく「まだ」
+  return false;
+}
+
 // 閲覧ページ読み込み時。未ログインは transcribe.php が401→静かに終了（UIも出さない）。
 export async function loadTranscript(uuid){
   if (!uuid || !btnEl) return;
@@ -43,6 +73,10 @@ export async function loadTranscript(uuid){
       renderCaptions();
       btnEl.textContent = '📝 文字起こし';
       panel.show(true);                 // 既定で字幕を表示（音声なしでも読める。✕で閉じられる）
+    } else if (data.state === 'processing'){
+      // 録音直後など：まだ生成中。失敗扱いにせず「準備中」を出して完了まで待つ。
+      btnEl.textContent = '⏳ 文字起こしを準備中…';
+      pollUntilReady(uuid);
     } else {
       btnEl.textContent = '📝 文字起こし';   // 未生成：押すと生成
     }
@@ -59,25 +93,37 @@ async function onButton(){
 async function generate(force = false){
   const uuid = appState.uuid;
   if (!uuid) return;
-  const old = btnEl.textContent;
   btnEl.disabled = true;
   btnEl.textContent = '⏳ 文字起こし中…';
   try {
     const body = 'uuid=' + encodeURIComponent(uuid) + (force ? '&force=1' : '');
-    const res = await fetch('transcribe.php', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-    });
-    const data = await res.json();
-    if (data.status === 'error') throw new Error(data.message || '失敗しました');
-    segments = data.segments || [];
-    renderCaptions();
-    btnEl.textContent = '📝 文字起こし';
-    panel.show(true);
-  } catch (e) {
-    alert('文字起こしに失敗: ' + (e.message || e));
-    btnEl.textContent = old;
+    try {
+      const res = await fetch('transcribe.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+        keepalive: true,
+      });
+      if (res.ok){
+        const data = await res.json();
+        if (data.has && Array.isArray(data.segments) && data.segments.length){
+          segments = data.segments;
+          renderCaptions();
+          btnEl.textContent = '📝 文字起こし';
+          panel.show(true);
+          return;
+        }
+        // 音声が無い等の本当のエラーだけ知らせる（準備中・504は下のポーリングへ）。
+        if (data.status === 'error' && data.state !== 'processing'){
+          alert('文字起こしできません: ' + (data.message || '') + '\n（録音と手書きは保存済みです）');
+          btnEl.textContent = '📝 文字起こし';
+          return;
+        }
+      }
+      // res.ok=false（504等）や state=processing → 裏で生成継続中。ポーリングで待つ。
+    } catch (_) { /* ネットワーク/タイムアウト → 裏で継続とみなしてポーリング */ }
+    btnEl.textContent = '⏳ 文字起こしを準備中…';
+    await pollUntilReady(uuid);
   } finally {
     btnEl.disabled = false;
   }
