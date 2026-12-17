@@ -172,8 +172,8 @@ export function updateButtons() {
         setHidden('prev-page', true);
         setHidden('next-page', true);
         // 縦読みチェック中は上の二次ボタンをあらかた畳む。
-        // 手書き⇄スクロールの切替は画面右端中央の大ボタン(wt-sidetoggle)に集約したので、
-        // ペン/指/マウス切替や移動/手書き/autoの行は不要。録音・戻す・描く/消す・退室だけ残す。
+        // 主要操作（録音/手書き⇄スクロール/鉛筆⇄消しゴム/戻す/ページ/利き手）は
+        // 画面端の縦フロート(wt-checkfabs)に集約したので、ペン/指/マウス切替や移動/手書き/autoの行は不要。
         if (appState.isCheckerMode && document.body.classList.contains('is-phone')) {
             setHidden('touchModeBox', true);
             setHidden('inputModeBox', true);
@@ -200,6 +200,10 @@ export function updateButtons() {
         setHidden('requestCurrent', true);
         setHidden('downloadPdf', true);
     }
+
+    // 縦読みチェックの縦フロート（録音ボタン等）に、録音開始/終了などの状態変化を反映させる。
+    // （webtoonHandler が pr:ui を購読。import 依存を増やさないようイベントで疎結合にする。）
+    try { window.dispatchEvent(new Event('pr:ui')); } catch {}
 }
 
 // 再生速度ボタンの初期化。updateButtons から何度も呼ばれるので、

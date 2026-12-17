@@ -15,7 +15,7 @@ import { pdfDoc, paths } from './pdfHandler.js';
 import { appState } from './appState.js';
 import { generateSVGPath } from './htmlHandler.js';
 import { calculateMedianPressure } from './subModule.js';
-import { updateButtons } from './UIHandler.js';
+import { updateButtons, toggleDrawingMode } from './UIHandler.js';
 import { setTouchMode } from './inputHandler.js';
 import { getCaptionAt } from './transcriptHandler.js';
 import {
@@ -52,7 +52,9 @@ const state = {
   mode: 'check',           // 'check'=チェックして録る / 'play'=閲覧(視線追従オートスクロール再生)
   container: null,
   fab: null,
-  sideBtn: null,           // 右端中央の手書き⇄スクロール切替ボタン（チェック中）
+  checkFabs: null,         // チェック中の縦フロート（録音/手書き⇄スクロール/鉛筆⇄消しゴム/戻す/ページ/利き手）
+  recBtn: null,            // フロートの録音ボタン（状態反映用）
+  modeBtn: null,           // フロートの手書き⇄スクロールボタン（状態反映用）
   playFabs: null,          // 再生中の右端縦フロート（再生/吹き出し/文字起こし/まとめ）
   bubble: null,            // 発話の吹き出し（再生同期）
   bubbleBody: null,
@@ -66,9 +68,7 @@ const state = {
   pageRenderPromises: new Map(), // p -> Promise（1ページを2列で1回だけ描く）
   objectUrls: new Set(),
   draw: null,              // 進行中のストローク
-  touches: new Map(),      // 接地中の指 pointerId -> {x,y}（本数判定＝2本指スクロール用）
-  twoFinger: null,         // 手書きモード中の2本指スクロール状態 {midY, lastT, vy}
-  inertiaRAF: 0,           // 2本指スクロールの慣性アニメ
+  touches: new Map(),      // 接地中の指 pointerId -> {x,y}（手のひら等の追加指を無視する判定用）
   undoStack: [],           // webtoonで描いた {p,id} の履歴（戻す用）
   lastLoggedPage: null,
   lastViewLogAt: 0,
@@ -96,23 +96,28 @@ function ensureStyle() {
     color:#b8b8bd; font-size:13px;}
   .wt-img{display:block; width:100%; height:100%; object-fit:fill; background:#fff;}
   .wt-ink{position:absolute; inset:0; width:100%; height:100%; pointer-events:none; overflow:hidden;}
-  .wt-fab{position:fixed; right:12px; bottom:14px; z-index:60; display:flex; gap:8px;}
-  .wt-fab button{appearance:none; border:none; border-radius:18px; height:36px; padding:0 14px;
-    font-size:14px; background:rgba(30,30,34,.82); color:#fff; box-shadow:0 2px 6px rgba(0,0,0,.3);}
-  .wt-fab button:active{transform:translateY(1px);}
-  /* 右端中央の大きな「手書き⇄スクロール」切替（親指で頻繁に押せる位置） */
-  .wt-sidetoggle{position:fixed; right:10px; top:50%; transform:translateY(-50%); z-index:61;
-    width:68px; height:68px; border-radius:50%; appearance:none; border:none; cursor:pointer;
-    display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px;
-    font-size:12px; font-weight:600; color:#fff; box-shadow:0 3px 10px rgba(0,0,0,.35);
-    background:rgba(40,40,46,.88); line-height:1.15; -webkit-tap-highlight-color:transparent;}
-  .wt-sidetoggle .ic{font-size:24px;}
-  .wt-sidetoggle:active{transform:translateY(-50%) scale(.95);}
-  .wt-sidetoggle.is-draw{background:rgba(214,40,40,.92);}     /* 手書き中＝赤 */
-  .wt-sidetoggle.is-scroll{background:rgba(40,110,210,.92);}  /* スクロール中＝青 */
-  /* 再生中：右端の縦フロート（再生/吹き出し/文字起こし/まとめ） */
+  /* チェック中の右端（左利きは左端）縦フロート：録音/手書き⇄スクロール/鉛筆⇄消しゴム/戻す/ページ/利き手 */
+  .wt-checkfabs{position:fixed; right:10px; top:50%; transform:translateY(-50%); z-index:61;
+    display:flex; flex-direction:column; align-items:center; gap:9px;}
+  .wt-checkfabs.on-left{right:auto; left:10px;}
+  .wt-checkfabs button{appearance:none; border:none; cursor:pointer; width:56px; height:56px;
+    border-radius:50%; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:1px; color:#fff; background:rgba(40,40,46,.88); box-shadow:0 3px 10px rgba(0,0,0,.35);
+    line-height:1.0; -webkit-tap-highlight-color:transparent;}
+  .wt-checkfabs button:active{transform:scale(.95);}
+  .wt-checkfabs button .ic{font-size:21px;}
+  .wt-checkfabs button .lab{font-size:9px; font-weight:600; margin-top:1px;}
+  .wt-checkfabs .wt-mode{width:64px; height:64px;}                   /* 手書き⇄スクロールは大きめ */
+  .wt-checkfabs .wt-mode .ic{font-size:25px;}
+  .wt-checkfabs .wt-mode.is-draw{background:rgba(214,40,40,.92);}    /* 手書き中＝赤 */
+  .wt-checkfabs .wt-mode.is-scroll{background:rgba(40,110,210,.92);} /* スクロール中＝青 */
+  .wt-checkfabs .wt-rec.is-rec{background:rgba(214,40,40,.95);}      /* 録音中＝赤 */
+  .wt-checkfabs .wt-hand{width:42px; height:42px; background:rgba(60,60,68,.82);}
+  .wt-checkfabs .wt-hand .ic{font-size:18px;}
+  /* 再生中：右端（左利きは左端）の縦フロート（再生/吹き出し/文字起こし/まとめ） */
   .wt-playfabs{position:fixed; right:10px; top:50%; transform:translateY(-50%); z-index:61;
     display:flex; flex-direction:column; gap:10px;}
+  .wt-playfabs.on-left{right:auto; left:10px;}
   .wt-playfabs button{appearance:none; border:none; cursor:pointer; width:56px; height:56px; border-radius:50%;
     display:flex; align-items:center; justify-content:center; font-size:22px; color:#fff;
     background:rgba(40,40,46,.88); box-shadow:0 3px 10px rgba(0,0,0,.35); -webkit-tap-highlight-color:transparent;}
@@ -170,8 +175,7 @@ export function enterWebtoon() {
   state.lastFocusSig = null;
   state.lastFocusLogAt = 0;
   state.touches.clear();
-  state.twoFinger = null;
-  stopInertia();
+  window.addEventListener('pr:ui', onWtUi);   // 録音開始/終了など外部の状態変化をフロートに反映
   try { updateButtons(); } catch {}   // ＜前/次＞ を隠す等、ツールバーを縦読み用に
   positionContainer();
   // 通常ビューを隠す（pdfSVG はそのまま＝状態保持）
@@ -220,10 +224,9 @@ export function exitWebtoon() {
   appState.webtoonActive = false;
 
   state.touches.clear();
-  state.twoFinger = null;
-  stopInertia();
   cancelLiveDraw();
   window.removeEventListener('resize', onResize);
+  window.removeEventListener('pr:ui', onWtUi);
 
   // 閲覧(再生)モードを抜けるときは、縦読み再生を外して通常ビューの音声同期へ戻す。
   if (state.mode === 'play') {
@@ -234,7 +237,7 @@ export function exitWebtoon() {
   clearStrips();
   if (state.container) state.container.style.display = 'none';
   if (state.fab) state.fab.style.display = 'none';
-  if (state.sideBtn) state.sideBtn.style.display = 'none';
+  if (state.checkFabs) state.checkFabs.style.display = 'none';
   if (state.playFabs) state.playFabs.style.display = 'none';
   if (state.bubble) state.bubble.style.display = 'none';
 
@@ -594,86 +597,13 @@ function touchDrawOn() {
     && appState.touchMode === 'draw';
 }
 
-// いま接地している指のうち先頭2本の座標
-function firstTwoTouches() {
-  const out = [];
-  for (const v of state.touches.values()) { out.push(v); if (out.length === 2) break; }
-  return out;
-}
-function twoFingerMidY() {
-  const t = firstTwoTouches();
-  if (t.length < 2) return null;
-  return (t[0].y + t[1].y) / 2;
-}
-
-// 描きかけ（live）を確定せず破棄する（2本指に移行した／退室した等）
+// 描きかけ（live）を確定せず破棄する（退室した等）
 function cancelLiveDraw() {
   const d = state.draw;
   if (!d) return;
   try { if (d.live && d.live.parentNode) d.live.parentNode.removeChild(d.live); } catch {}
   try { state.container.releasePointerCapture(d.pointerId); } catch {}
   state.draw = null;
-}
-
-// 2本目が触れてから、この距離(px)動いて初めてスクロール確定にする。
-// （短い線を描くときの手のひら等の偶発タッチでスクロールに化けるのを防ぐ）
-const TWO_FINGER_THRESH = 8;
-function beginTwoFinger() {
-  const midY = twoFingerMidY();
-  if (midY == null) return;
-  state.twoFinger = { pending: true, startY: midY, lastY: midY, lastT: performance.now(), vy: 0 };
-}
-// 指が1本抜けて再び2本になった等で基準がズレないよう、現在位置に貼り直す
-function resetTwoFingerAnchor() {
-  const midY = twoFingerMidY();
-  if (midY == null || !state.twoFinger) return;
-  state.twoFinger.startY = midY;
-  state.twoFinger.lastY = midY;
-  state.twoFinger.lastT = performance.now();
-  state.twoFinger.vy = 0;
-}
-function updateTwoFinger() {
-  const tf = state.twoFinger;
-  if (!tf) return;
-  const midY = twoFingerMidY();
-  if (midY == null) return;
-  const now = performance.now();
-  const dy = midY - tf.lastY;                 // 指が上へ動けば dy<0 → 下へスクロール
-  scrollBy(-dy);
-  const dt = Math.max(1, now - tf.lastT);
-  tf.vy = -dy / dt;                           // px/ms（慣性用）
-  tf.lastY = midY;
-  tf.lastT = now;
-}
-function endTwoFinger() {
-  const tf = state.twoFinger;
-  state.twoFinger = null;
-  if (!tf) return;
-  startInertia(tf.vy);
-}
-function scrollBy(dy) {
-  const c = state.container;
-  if (!c) return;
-  const max = c.scrollHeight - c.clientHeight;
-  c.scrollTop = Math.max(0, Math.min(max, c.scrollTop + dy));
-}
-function stopInertia() {
-  if (state.inertiaRAF) { cancelAnimationFrame(state.inertiaRAF); state.inertiaRAF = 0; }
-}
-function startInertia(vy) {
-  stopInertia();
-  if (!Number.isFinite(vy) || Math.abs(vy) < 0.05) return;   // ほぼ停止ならやらない
-  let v = vy, last = performance.now();
-  const step = () => {
-    if (!state.active || state.twoFinger || !touchDrawOn()) { state.inertiaRAF = 0; return; }
-    const now = performance.now();
-    const dt = now - last; last = now;
-    scrollBy(v * dt);
-    v *= Math.pow(0.95, dt / 16);              // 時間に依らず減衰
-    if (Math.abs(v) < 0.02) { state.inertiaRAF = 0; return; }
-    state.inertiaRAF = requestAnimationFrame(step);
-  };
-  state.inertiaRAF = requestAnimationFrame(step);
 }
 
 function attachPointerHandlers(c) {
@@ -687,17 +617,14 @@ function onDown(e) {
   if (!state.active) return;
   if (e.pointerType === 'pen') appState.penActiveUntil = performance.now() + 800;
 
-  // 指の本数を追う。手書きモード(touch-action:none)では2本指=自前スクロール。
+  // 指の本数を追う。手書きモード(touch-action:none)で既に1本描いている間に触れた
+  // 追加の指（手のひら・親指など）は無視する＝描画を指1本に固定して乱さない。
+  // こうすると「短い線を描いたのに動く」誤作動が起きない（スクロールは✋モードで行う）。
   if (e.pointerType === 'touch') {
     state.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    stopInertia();
-    if (touchDrawOn()) {
-      if (state.twoFinger) { e.preventDefault(); return; }           // 既に2本指中（3本目など）
-      if (state.touches.size >= 2) {                                 // 2本目が触れた＝スクロール候補（保留）
-        beginTwoFinger();                                            // 動くまで描きかけは消さない
-        e.preventDefault();
-        return;
-      }
+    if (touchDrawOn() && state.draw && e.pointerId !== state.draw.pointerId) {
+      e.preventDefault();
+      return;
     }
   }
 
@@ -734,22 +661,6 @@ function onMove(e) {
   if (e.pointerType === 'touch' && state.touches.has(e.pointerId)) {
     state.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   }
-  if (state.twoFinger) {
-    e.preventDefault();
-    if (state.twoFinger.pending) {
-      // まだスクロール確定前。2本の中点が動いたらスクロールに確定（描きかけを捨てる）。
-      const midY = twoFingerMidY();
-      if (midY != null && Math.abs(midY - state.twoFinger.startY) > TWO_FINGER_THRESH) {
-        cancelLiveDraw();
-        state.twoFinger.pending = false;
-        state.twoFinger.lastY = midY;
-        state.twoFinger.lastT = performance.now();
-      }
-      return;   // 確定前は描画もスクロールもしない
-    }
-    updateTwoFinger();
-    return;
-  }
 
   const d = state.draw;
   if (!d || e.pointerId !== d.pointerId) return;
@@ -780,23 +691,6 @@ function updateLive() {
 
 function onUp(e) {
   if (e.pointerType === 'touch') state.touches.delete(e.pointerId);
-
-  // 2本指スクロール中の指離し
-  if (state.twoFinger) {
-    if (state.twoFinger.pending) {
-      // まだスクロール確定前に指が離れた
-      if (state.touches.size >= 2) { resetTwoFingerAnchor(); e.preventDefault(); return; }  // 3本→2本
-      const drawingLifted = state.draw && e.pointerId === state.draw.pointerId;
-      state.twoFinger = null;
-      if (!drawingLifted) { e.preventDefault(); return; }   // 偶発の2本目が離れた＝描画は継続
-      // 描いていた指が離れた→下の通常終了へ落ちて線を確定する
-    } else {
-      e.preventDefault();
-      if (state.touches.size < 2) endTwoFinger();   // 2本未満＝慣性スクロールへ
-      else resetTwoFingerAnchor();
-      return;
-    }
-  }
 
   const d = state.draw;
   if (!d || e.pointerId !== d.pointerId) return;
@@ -1147,53 +1041,121 @@ function buildPlayFabs() {
     bubBtn.classList.toggle('is-off', state.bubbleHidden);
   }
   state.playFabs.style.display = 'flex';
+  applyHandedness();   // 左利きなら左端へ
 }
 
 // ============================================================================
-// 画面に浮くボタン
+// 画面に浮くボタン（チェック中の縦フロート）
 // ============================================================================
-// 2列⇄1列トグルは廃止（録ったときの列のまま読む）。右端中央の手書き⇄スクロール切替だけ出す。
-// その跡地（右下）には録音経過時間を CSS でフロート表示する（styles.css の wt-check-phone）。
+// スマホのチェックモードのとき、上のツールバーの代わりに右端（左利きは左端）へ
+// 縦1列の大ボタンを出す：録音(一番上)／手書き⇄スクロール／鉛筆⇄消しゴム／戻す／ページ／利き手。
+// （PC/マウスは touchMode に左右されず常に描けるので不要。右下には録音経過時間を CSS で表示。）
+const HAND_KEY = 'wtLefthand';
+function isLefthand() { return localStorage.getItem(HAND_KEY) === '1'; }
+function applyHandedness() {
+  const left = isLefthand();
+  if (state.checkFabs) state.checkFabs.classList.toggle('on-left', left);
+  if (state.playFabs)  state.playFabs.classList.toggle('on-left', left);
+}
+
+// 録音の開始/終了（上部の本物のボタンを叩いて既存処理を再利用）
+function toggleRecord() {
+  if (appState.isRecording) { document.getElementById('recordStop')?.click(); return; }
+  const rs = document.getElementById('recordServer');
+  if (rs && !rs.disabled) { rs.click(); return; }   // ログイン時＝サーバー録音
+  document.getElementById('recordLocal')?.click();  // 未ログイン時のフォールバック
+}
+
 function buildFab() {
-  buildSideToggle();
+  buildCheckFabs();
 }
 
-// 右端中央の「手書き⇄スクロール」切替。スマホのチェックモードのときだけ出す
-// （PC/マウスは touchMode に左右されず常に描けるので不要／閲覧は描かない）。
-function buildSideToggle() {
+function buildCheckFabs() {
   const phone = document.body.classList.contains('is-phone');
-  if (state.mode !== 'check' || !phone) { if (state.sideBtn) state.sideBtn.style.display = 'none'; return; }
-  if (!state.sideBtn) {
-    const b = document.createElement('button');
-    b.className = 'wt-sidetoggle';
-    b.id = 'wtSideToggle';
-    b.addEventListener('click', () => {
-      // draw ⇄ move のトグル（auto は縦読みでは使わない）
+  if (state.mode !== 'check' || !phone) { if (state.checkFabs) state.checkFabs.style.display = 'none'; return; }
+  if (!state.checkFabs) {
+    const wrap = document.createElement('div');
+    wrap.className = 'wt-checkfabs';
+    wrap.id = 'wtCheckFabs';
+    const mk = (cls, id, icon, lab, title) => {
+      const b = document.createElement('button');
+      b.className = cls; b.id = id; b.title = title;
+      b.innerHTML = `<span class="ic">${icon}</span>` + (lab ? `<span class="lab">${lab}</span>` : '');
+      wrap.appendChild(b); return b;
+    };
+    const recBtn  = mk('wt-rec',  'wtRecBtn',  '●',  '録音',   'サーバー録音の開始 / 終了');
+    const modeBtn = mk('wt-mode', 'wtModeBtn', '✍️', '手書き', '手書き ⇄ スクロール');
+    const penBtn  = mk('wt-pen',  'wtPenBtn',  '🖊️', '鉛筆',   '鉛筆 ⇄ 消しゴム');
+    const undoBtn = mk('wt-undo', 'wtUndoBtn', '↩️', '戻す',   '直前の書き込みを戻す');
+    const pageBtn = mk('wt-page', 'wtPageBtn', '📄', 'ページ', '通常のページ表示に戻る');
+    const handBtn = mk('wt-hand', 'wtHandBtn', '🫱', '利き手', '利き手（ボタンを左右へ）');
+    document.body.appendChild(wrap);
+    state.checkFabs = wrap;
+    state.recBtn = recBtn;
+    state.modeBtn = modeBtn;
+
+    recBtn.addEventListener('click', () => { toggleRecord(); });   // 反映は pr:ui で
+    modeBtn.addEventListener('click', () => {
       const next = (appState.touchMode === 'draw') ? 'move' : 'draw';
       setTouchMode(next);
       syncTouchAction();
-      updateSideToggleLabel();
+      updateCheckFabs();
     });
-    document.body.appendChild(b);
-    state.sideBtn = b;
+    penBtn.addEventListener('click', () => { toggleDrawingMode(); updateCheckFabs(); });
+    undoBtn.addEventListener('click', () => { webtoonUndo(); });
+    pageBtn.addEventListener('click', () => { toggleWebtoon(); });
+    handBtn.addEventListener('click', () => {
+      try { localStorage.setItem(HAND_KEY, isLefthand() ? '0' : '1'); } catch {}
+      applyHandedness();
+      updateCheckFabs();
+    });
   }
-  state.sideBtn.style.display = 'flex';
-  updateSideToggleLabel();
+  state.checkFabs.style.display = 'flex';
+  applyHandedness();
+  updateCheckFabs();
 }
 
-function updateSideToggleLabel() {
-  const b = state.sideBtn;
-  if (!b) return;
-  const drawing = (appState.touchMode === 'draw');
-  // 今のモードを色と文字で示す（押すと反対へ切替）
-  b.classList.toggle('is-draw', drawing);
-  b.classList.toggle('is-scroll', !drawing);
-  b.innerHTML = drawing
-    ? '<span class="ic">✍️</span><span>手書き</span>'
-    : '<span class="ic">✋</span><span>スクロール</span>';
-  b.title = drawing
-    ? '手書き中：1本指で描く／2本指で縦スクロール（押すとスクロールに切替）'
-    : 'スクロール中（押すと手書きに切替）';
+function updateCheckFabs() {
+  const wrap = state.checkFabs;
+  if (!wrap) return;
+  // 録音（●＝待機 / ■＝停止）
+  const rec = state.recBtn;
+  if (rec) {
+    const on = !!appState.isRecording;
+    rec.classList.toggle('is-rec', on);
+    const ic = rec.querySelector('.ic'), lb = rec.querySelector('.lab');
+    if (ic) ic.textContent = on ? '■' : '●';
+    if (lb) lb.textContent = on ? '停止' : '録音';
+  }
+  // 手書き⇄スクロール（色と文字で現在のモードを表示＝押すと反対へ）
+  const mode = state.modeBtn;
+  if (mode) {
+    const drawing = (appState.touchMode === 'draw');
+    mode.classList.toggle('is-draw', drawing);
+    mode.classList.toggle('is-scroll', !drawing);
+    const ic = mode.querySelector('.ic'), lb = mode.querySelector('.lab');
+    if (ic) ic.textContent = drawing ? '✍️' : '✋';
+    if (lb) lb.textContent = drawing ? '手書き' : 'スクロール';
+    mode.title = drawing
+      ? '手書き中：指1本で描く（押すとスクロールに切替）'
+      : 'スクロール中：指でスクロール（押すと手書きに切替）';
+  }
+  // 鉛筆⇄消しゴム
+  const pen = wrap.querySelector('#wtPenBtn');
+  if (pen) {
+    const erasing = (appState.drawingMode === DrawingMode.ERASING);
+    const ic = pen.querySelector('.ic'), lb = pen.querySelector('.lab');
+    if (ic) ic.textContent = erasing ? '🧽' : '🖊️';
+    if (lb) lb.textContent = erasing ? '消す' : '鉛筆';
+  }
+  // 利き手アイコン
+  const hand = wrap.querySelector('#wtHandBtn');
+  if (hand) { const ic = hand.querySelector('.ic'); if (ic) ic.textContent = isLefthand() ? '🫲' : '🫱'; }
+}
+
+// 外部の状態変化（録音開始/終了など）をフロートに反映する（UIHandler が pr:ui を投げる）
+function onWtUi() {
+  if (state.active && state.mode === 'check') updateCheckFabs();
 }
 
 // main.js から1回だけ配線
