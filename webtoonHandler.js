@@ -101,6 +101,10 @@ function ensureStyle() {
   .wt-container{position:fixed; overflow-y:auto; overflow-x:hidden; background:#ececed;
     -webkit-overflow-scrolling:touch; touch-action:pan-y; overscroll-behavior:contain;
     z-index:40; padding:8px 0 20vh;}
+  /* 左端からの横スワイプで、ブラウザが履歴を「戻る」＝ページがめくれるように見える動きをするのを防ぐ。
+     縦読み中は横方向のオーバースクロール連鎖を断つ（body→ビューポートに伝播）。縦スクロール(pan-y)は
+     そのまま。※iOS Safari は仕様上この指定を無視して戻ることがある。 */
+  html.wt-active, body.wt-active{overscroll-behavior-x:none;}
   .wt-strip{position:relative; width:100%; margin:0 auto 8px; background:#fff;
     box-shadow:0 1px 4px rgba(0,0,0,.18);}
   .wt-strip .wt-ph{position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
@@ -207,6 +211,9 @@ export function enterWebtoon() {
   state.active = true;
   state.mode = appState.isCheckerMode ? 'check' : 'play';
   appState.webtoonActive = true;
+  // 左端からの横スワイプでブラウザが「戻る(ページめくり)」をしないよう、縦読み中は印を付ける（CSS参照）
+  document.documentElement.classList.add('wt-active');
+  document.body.classList.add('wt-active');
   state.lastLoggedPage = null;   // 記録の重複抑制をリセット
   state.lastFocusSig = null;
   state.lastFocusLogAt = 0;
@@ -289,6 +296,8 @@ export function exitWebtoon() {
   try { updateButtons(); } catch {}   // ＜前/次＞ を戻す等
   updateToggleLabel();
   document.body.classList.remove('wt-check-phone');
+  document.documentElement.classList.remove('wt-active');
+  document.body.classList.remove('wt-active');
   unlockOrientation();
 }
 
