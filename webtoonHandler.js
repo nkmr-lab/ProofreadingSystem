@@ -600,6 +600,9 @@ function rerenderPageInk(p) {
 function shouldDraw(e) {
   if (state.mode !== 'check') return false;   // 再生(閲覧)モードは読み取り専用＝描かない
   if (appState.isPaused) return false;
+  // ✋スクロール中（touchMode==='move'）は、ペンでも描かずに縦スクロール(pan-y)に任せる。
+  // ＝ペンで短くドラッグして動かそうとしたのが手書きになってしまうのを防ぐ（指は元々描かない）。
+  if (appState.touchMode === 'move') return false;
   if (e.pointerType === 'pen')   return !!appState.inputMode.pen;
   if (e.pointerType === 'mouse') return !!appState.inputMode.mouse;
   if (e.pointerType === 'touch') {
@@ -1102,7 +1105,8 @@ function buildPlayFabs() {
 //   - スクロール / ペン / 消しゴム（3択・押すと切替）＋ 戻す … 右端中央（左利きは左端＝親指で届く位置）
 //   - マイクON/OFF（録音中のみ） … 右下（左利きは左下）
 //   - 利き手 / 履歴 / ページ … 左下（左利きは右下＝触りにくい隅）
-// PC/マウスは touchMode に関係なく常に描けるので、ペン/消しゴムの選択は主に指(touch)の挙動を決める。
+// ✋スクロール(touchMode==='move')中は指もペンもマウスも描かず、純粋に移動専用。
+// 🖊️ペン/🧽消しゴム(touchMode==='draw')のときだけ描く/消す。
 const HAND_KEY = 'wtLefthand';
 function isLefthand() { return localStorage.getItem(HAND_KEY) === '1'; }
 function applyHandedness() {
