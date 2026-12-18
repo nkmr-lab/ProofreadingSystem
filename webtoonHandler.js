@@ -55,10 +55,11 @@ const state = {
   mode: 'check',           // 'check'=チェックして録る / 'play'=閲覧(視線追従オートスクロール再生)
   container: null,
   fab: null,
-  recFab: null,            // 右下の録音操作スタック（マイクON/OFF＋録音/停止）のコンテナ
+  recFab: null,            // 画面最上部の録音/停止ボタン（音量レベル表示つき）
+  micFab: null,            // 右下(左利きは左下)のマイクON/OFFコンテナ（録音中のみ表示）
   checkFabs: null,         // 右端(左利きは左端)の主操作列（スクロール/ペン/消しゴム/戻す）
   cornerFabs: null,        // 左下(左利きは右下)の隅ボタン（利き手/ページ）
-  recBtn: null,            // 録音/停止ボタン本体（右下・一番下。音量レベル表示つき）
+  recBtn: null,            // 録音/停止ボタン本体（画面最上部。音量レベル表示つき）
   scrollBtn: null,         // スクロール選択ボタン
   penBtn: null,            // ペン(鉛筆)選択ボタン
   eraserBtn: null,         // 消しゴム選択ボタン
@@ -125,22 +126,23 @@ function ensureStyle() {
   .wt-checkfabs .wt-tool.is-active{background:rgba(40,110,210,.96); box-shadow:0 0 0 3px rgba(120,180,255,.95), 0 3px 10px rgba(0,0,0,.35);}
   .wt-checkfabs .wt-tool#wtPenBtn.is-active,
   .wt-checkfabs .wt-tool#wtEraserBtn.is-active{background:rgba(214,40,40,.96); box-shadow:0 0 0 3px rgba(255,170,170,.95), 0 3px 10px rgba(0,0,0,.35);}
-  /* 録音操作：右の一番下（左利きは左の一番下）＝マイクON/OFF（上）＋録音/停止（下） */
-  .wt-recfabs{position:fixed; right:10px; bottom:14px; z-index:62;
-    display:flex; flex-direction:column; align-items:center; gap:10px;}
-  .wt-recfabs.lh{right:auto; left:10px;}
-  .wt-recfabs .wt-mic{width:50px; height:50px; background:rgba(214,40,40,.92);}  /* マイクON＝録音中＝赤 */
-  .wt-recfabs .wt-mic.is-off{background:rgba(90,90,98,.92);}                      /* マイクOFF＝ミュート＝灰 */
-  /* 録音/停止ボタン本体。録音中は下から音量レベルが立ち上がる（音が入っている様子）。 */
-  .wt-recfabs .wt-rec{position:relative; overflow:hidden; width:64px; height:64px;}
-  .wt-recfabs .wt-rec .ic{font-size:24px; position:relative; z-index:2;}
-  .wt-recfabs .wt-rec .lab{position:relative; z-index:2;}
-  .wt-recfabs .wt-rec .wt-rec-fill{position:absolute; left:0; right:0; bottom:0; height:0%;
+  /* 録音/停止：画面の一番上の中央。録音中は下から音量レベルが立ち上がる＋パルス（音が入っている様子）。 */
+  .wt-rec-top{position:fixed; top:8px; left:50%; transform:translateX(-50%); z-index:63;
+    width:60px; height:60px; overflow:hidden;}
+  .wt-rec-top:active{transform:translateX(-50%) scale(.95);}
+  .wt-rec-top .ic{font-size:23px; position:relative; z-index:2;}
+  .wt-rec-top .lab{position:relative; z-index:2;}
+  .wt-rec-top .wt-rec-fill{position:absolute; left:0; right:0; bottom:0; height:0%;
     background:linear-gradient(to top, rgba(255,90,90,.98), rgba(255,180,120,.92)); z-index:1;
     pointer-events:none;}
-  .wt-recfabs .wt-rec.is-rec{background:rgba(150,24,24,.96); animation:wt-recpulse 1.4s ease-in-out infinite;}
+  .wt-rec-top.is-rec{background:rgba(150,24,24,.96); animation:wt-recpulse 1.4s ease-in-out infinite;}
   @keyframes wt-recpulse{0%,100%{box-shadow:0 0 0 0 rgba(214,40,40,.55), 0 3px 10px rgba(0,0,0,.35);}
     50%{box-shadow:0 0 0 7px rgba(214,40,40,0), 0 3px 10px rgba(0,0,0,.35);}}
+  /* マイクON/OFF：右下（左利きは左下）。録音中のみ表示。OFF＝ミュート＝灰。 */
+  .wt-micfabs{position:fixed; right:10px; bottom:14px; z-index:62; display:flex;}
+  .wt-micfabs.lh{right:auto; left:10px;}
+  .wt-micfabs .wt-mic{width:56px; height:56px; background:rgba(214,40,40,.92);}
+  .wt-micfabs .wt-mic.is-off{background:rgba(90,90,98,.92);}
   /* たまに使う操作：左下（左利きは右下）＝利き手・ページ。触りにくい隅に小さく。 */
   .wt-cornerfabs{position:fixed; left:10px; bottom:14px; z-index:61;
     display:flex; flex-direction:column-reverse; align-items:center; gap:8px;}
@@ -274,6 +276,7 @@ export function exitWebtoon() {
   if (state.container) state.container.style.display = 'none';
   if (state.fab) state.fab.style.display = 'none';
   if (state.recFab) state.recFab.style.display = 'none';
+  if (state.micFab) state.micFab.style.display = 'none';
   if (state.checkFabs) state.checkFabs.style.display = 'none';
   if (state.cornerFabs) state.cornerFabs.style.display = 'none';
   if (state.playFabs) state.playFabs.style.display = 'none';
@@ -1086,17 +1089,19 @@ function buildPlayFabs() {
 // 画面に浮くボタン（チェック中・スマホ縦読み）
 // ============================================================================
 // 上のツールバーは隠し（CSS wt-check-phone）、操作をすべてフロートに置く:
+//   - 録音/停止 … 画面の一番上の中央。録音中は音量レベル＋パルスを表示。
 //   - スクロール / ペン / 消しゴム（3択・押すと切替）＋ 戻す … 右端中央（左利きは左端＝親指で届く位置）
-//   - マイクON/OFF（録音中のみ）＋ 録音/停止 … 右の一番下（左利きは左の一番下）。録音/停止は音量レベルを表示。
+//   - マイクON/OFF（録音中のみ） … 右下（左利きは左下）
 //   - 利き手 / 履歴 / ページ … 左下（左利きは右下＝触りにくい隅）
 // PC/マウスは touchMode に関係なく常に描けるので、ペン/消しゴムの選択は主に指(touch)の挙動を決める。
 const HAND_KEY = 'wtLefthand';
 function isLefthand() { return localStorage.getItem(HAND_KEY) === '1'; }
 function applyHandedness() {
   const left = isLefthand();
-  // lh クラスで各群が左右入れ替わる（主列: 右↔左 / 録音: 右下↔左下 / 隅: 左下↔右下 / 再生列: 右↔左）
+  // lh クラスで各群が左右入れ替わる（主列: 右↔左 / マイク: 右下↔左下 / 隅: 左下↔右下 / 再生列: 右↔左）
+  // 録音/停止は画面最上部の中央なので左右反転しない。
   if (state.checkFabs)  state.checkFabs.classList.toggle('lh', left);
-  if (state.recFab)     state.recFab.classList.toggle('lh', left);
+  if (state.micFab)     state.micFab.classList.toggle('lh', left);
   if (state.cornerFabs) state.cornerFabs.classList.toggle('lh', left);
   if (state.playFabs)   state.playFabs.classList.toggle('lh', left);
 }
@@ -1150,12 +1155,24 @@ function buildCheckFabs() {
   const phone = document.body.classList.contains('is-phone');
   if (state.mode !== 'check' || !phone) {
     if (state.recFab)    state.recFab.style.display = 'none';
+    if (state.micFab)    state.micFab.style.display = 'none';
     if (state.checkFabs) state.checkFabs.style.display = 'none';
     if (state.cornerFabs) state.cornerFabs.style.display = 'none';
     stopMeterLoop();
     return;
   }
   if (!state.checkFabs) {
+    // 録音/停止：画面の一番上の中央（音量レベル表示つき）
+    const recBtn = mkFab('wtRecBtn', '●', '録音', 'サーバー録音の開始 / 停止');
+    recBtn.classList.add('wt-rec-top');
+    const fill = document.createElement('span');     // 音量レベル表示（録音中、下から立ち上がる）
+    fill.className = 'wt-rec-fill';
+    recBtn.insertBefore(fill, recBtn.firstChild);
+    recBtn.addEventListener('click', () => { toggleRecord(); });   // 反映は pr:ui で
+    document.body.appendChild(recBtn);
+    state.recFab = recBtn;
+    state.recBtn = recBtn;
+
     // 主操作列：右端中央（スクロール / ペン / 消しゴム / 戻す）
     const col = document.createElement('div');
     col.className = 'wt-checkfabs';
@@ -1176,26 +1193,17 @@ function buildCheckFabs() {
     eraserBtn.addEventListener('click', () => selectTool('eraser'));
     undoBtn.addEventListener('click',   () => { webtoonUndo(); });
 
-    // 録音操作：右の一番下（マイクON/OFF＋録音/停止）
-    const rec = document.createElement('div');
-    rec.className = 'wt-recfabs';
-    rec.id = 'wtRecFabs';
+    // マイク ON/OFF：右下（録音中のみ表示）
+    const mic = document.createElement('div');
+    mic.className = 'wt-micfabs';
+    mic.id = 'wtMicFabs';
     const micBtn = mkFab('wtMicBtn', '🎙️', '録音中', 'マイク ON / OFF（OFFの間は録音しない）'); micBtn.classList.add('wt-mic');
-    const recBtn = mkFab('wtRecBtn', '●',  '録音',   'サーバー録音の開始 / 停止');
-    recBtn.classList.add('wt-rec');
-    // 音量レベル表示（録音中、下から立ち上がる）
-    const fill = document.createElement('span');
-    fill.className = 'wt-rec-fill';
-    recBtn.insertBefore(fill, recBtn.firstChild);
-    rec.append(micBtn, recBtn);   // 画面では マイク（上）・録音/停止（下＝一番下）
-    document.body.appendChild(rec);
-    state.recFab = rec;
-    state.recBtn = recBtn;
+    mic.append(micBtn);
+    document.body.appendChild(mic);
+    state.micFab = mic;
     state.micBtn = micBtn;
-
     // マイク ON/OFF＝既存の一時停止（音声を止め、タイムラインの時計も止めるので再生とズレない）。
     micBtn.addEventListener('click', () => { togglePauseRecording(); updateCheckFabs(); });
-    recBtn.addEventListener('click', () => { toggleRecord(); });   // 反映は pr:ui で
 
     // 隅の操作：左下（利き手・履歴・ページ）
     const corner = document.createElement('div');
@@ -1221,6 +1229,7 @@ function buildCheckFabs() {
   state.recFab.style.display = 'flex';
   state.checkFabs.style.display = 'flex';
   state.cornerFabs.style.display = 'flex';
+  // マイクは録音中だけ出すので表示可否は updateCheckFabs に任せる（ここでは出さない）。
   applyHandedness();
   updateCheckFabs();
 }
@@ -1271,10 +1280,10 @@ function updateCheckFabs() {
   if (state.penBtn)    state.penBtn.classList.toggle('is-active', tool === 'pen');
   if (state.eraserBtn) state.eraserBtn.classList.toggle('is-active', tool === 'eraser');
 
-  // マイク ON/OFF：録音中だけ表示。OFF（＝一時停止中）は灰色＋🔇。
+  // マイク ON/OFF：右下。録音中だけ表示。OFF（＝一時停止中）は灰色＋🔇。
+  if (state.micFab) state.micFab.style.display = recording ? 'flex' : 'none';
   const mic = state.micBtn;
   if (mic) {
-    mic.style.display = recording ? 'flex' : 'none';
     const off = !!appState.isPaused;
     mic.classList.toggle('is-off', off);
     const ic = mic.querySelector('.ic'), lb = mic.querySelector('.lab');
