@@ -108,9 +108,13 @@ function fmtMs(ms){
 }
 
 // 録音の音量メーター更新（audioCapture からフレームごとに呼ばれる）。pct は 0..100。
+let _lastRecLevel = 0;
+// 直近のマイク音量(0..100)。縦読み(webtoon)の録音ボタンのレベル表示などが読む。
+export function getRecLevel(){ return _lastRecLevel; }
 export function setRecLevel(pct){
+  _lastRecLevel = Math.max(0, Math.min(100, pct|0));
   const level = document.getElementById('recLevel');
-  if (level) level.style.setProperty('--level', `${Math.max(0, Math.min(100, pct|0))}%`);
+  if (level) level.style.setProperty('--level', `${_lastRecLevel}%`);
 }
 
 export function startRecUI(onAutoStop){
