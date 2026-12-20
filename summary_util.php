@@ -2,6 +2,7 @@
 // summary_util.php — チェック音声の文字起こしから「まとめ」を生成・キャッシュ。
 // api.php（オンデマンド生成）・transcribe.php（文字起こし完了時の自動生成）・backfill(CLI) で共用＝1ソース。
 require_once __DIR__ . '/config_util.php';   // local_config()
+require_once __DIR__ . '/transcribe_lib.php'; // clean_transcript_text()（幻聴を除いたまとめ材料）
 
 function pr_su_meta_dir() {
     $d = __DIR__ . '/meta/';
@@ -14,10 +15,12 @@ function pr_build_summary($uuid) {
     $raw = pr_su_meta_dir() . $uuid . '.whisper.json';
     if (!is_file($raw)) return null;
     $j = json_decode(@file_get_contents($raw), true);
-    $segs = is_array($j) && is_array($j['segments'] ?? null) ? $j['segments'] : [];
-    $text = '';
-    foreach ($segs as $s) { $t = trim((string)($s['text'] ?? '')); if ($t !== '') $text .= $t . ' '; }
-    $text = trim($text);
+    if (!is_array($j)) return null;
+    // 材料は「幻聴を除いたきれいな本文」：gpt-4o-transcribe 本文があれば優先、無ければ実発話whisper。
+    $gptFile = pr_su_meta_dir() . $uuid . '.gpt.json';
+    $gptText = '';
+    if (is_file($gptFile)) { $g = json_decode(@file_get_contents($gptFile), true); if (is_array($g)) $gptText = (string)($g['text'] ?? ''); }
+    $text = clean_transcript_text($j, $gptText);
     if ($text === '') return null;
 
     $key = (string)(local_config()['openai_key'] ?? '');

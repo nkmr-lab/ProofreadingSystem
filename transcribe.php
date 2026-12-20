@@ -16,6 +16,7 @@ require_once __DIR__ . '/config_util.php';   // local_config()（api.phpと共�
 require_once __DIR__ . '/pr_access.php';      // can_view_review()（api.phpと共用）
 require_once __DIR__ . '/pr_util.php';        // is_valid_uuid()（api.phpと共用）
 require_once __DIR__ . '/summary_util.php';   // pr_autocache_summary()（文字起こし完了時にまとめも自動生成）
+require_once __DIR__ . '/transcribe_lib.php'; // 文字起こしの表示用整形（純粋関数・CLIテスト可）
 
 // 研究室ログイン限定
 $me = nkmrauth_identity();
@@ -32,67 +33,8 @@ function j_err($m, $c = 400) {
 }
 // is_valid_uuid() は pr_util.php に集約（api.php と共用）。
 
-// ハルシネーション抑制のしきい値（Whisper既定に準拠。ボソボソ音声で本物を消しすぎない設定）
-const NO_SPEECH_MAX  = 0.6;    // これ以上の無発話確率＋低信頼なら無音幻聴として捨てる
-const LOGPROB_NOSPCH = -1.0;   // 無音判定の信頼度条件
-const LOGPROB_MIN    = -1.2;   // これ未満は低信頼として単独で捨てる
-const COMPRESS_MAX   = 2.4;    // これ以上は同語反復（反復ハルシネーション）として捨てる
-
-function norm_text($t) {
-    // 比較用に空白と句読点を除去（Whisper日本語は同一文でも間隔が揺れる）
-    return preg_replace('/[\s、。・,.!?！？]+/u', '', $t);
-}
-
-// gpt-4o-transcribe は静かな音声で同一文を延々と反復する幻聴ループに陥ることがある
-// （例: 24分の録音で「また、この文章は…」が91回）。build_hybrid はこの本文をそのまま
-// 使うため、whisper経路の filter_segments と同じ考えで「文」に割り、直近2文と同一の
-// 正規化本文を畳んで反復を1回に落とす。生キャッシュは温存し描画時に適用＝再課金なし。
-function collapse_repeats($text) {
-    $text = str_replace(["\r\n", "\n", "\r"], '', (string)$text);   // gptの任意改行を除去（文途中改行での誤分割を防ぐ）
-    $sents = preg_split('/(?<=[。！？!?])/u', $text, -1, PREG_SPLIT_NO_EMPTY);
-    if (!is_array($sents) || count($sents) <= 2) return trim($text); // 分割不能/短文はそのまま
-    $out = []; $recent = [];
-    foreach ($sents as $s) {
-        $s = trim($s);
-        if ($s === '') continue;
-        $n = norm_text($s);
-        if ($n === '') continue;
-        if (in_array($n, array_slice($recent, -2), true)) continue;  // 直近2文と同一＝反復として捨てる
-        $out[] = $s; $recent[] = $n;
-    }
-    return implode('', $out);
-}
-
-// 生セグメント配列 → 表示用に間引き＆重複畳み込み
-function filter_segments($raw) {
-    $out = [];
-    $recent = [];   // 直近で採用した正規化テキスト（反復検出用）
-    foreach (($raw['segments'] ?? []) as $s) {
-        $text = trim($s['text'] ?? '');
-        if ($text === '') continue;
-
-        $nsp = (float)($s['no_speech_prob']    ?? 0);
-        $alp = (float)($s['avg_logprob']       ?? 0);
-        $cr  = (float)($s['compression_ratio'] ?? 0);
-
-        if ($nsp >= NO_SPEECH_MAX && $alp < LOGPROB_NOSPCH) continue; // 無音幻聴
-        if ($cr  >= COMPRESS_MAX) continue;                            // 反復（高圧縮）
-        if ($alp <  LOGPROB_MIN)  continue;                            // 低信頼
-
-        $n = norm_text($text);
-        if ($n === '') continue;
-        // 直近2つと同一なら反復とみなして捨てる（AA/ABAB 反復を抑制）
-        if (in_array($n, array_slice($recent, -2), true)) continue;
-
-        $out[] = [
-            'start' => round((float)($s['start'] ?? 0), 2),
-            'end'   => round((float)($s['end'] ?? 0), 2),
-            'text'  => $text,
-        ];
-        $recent[] = $n;
-    }
-    return $out;
-}
+// ハルシネーション抑制のしきい値・norm_text・collapse_repeats・filter_segments は
+// transcribe_lib.php に集約（CLIテスト可・summary_util と共用）。
 
 function respond_from_raw($raw, $me) {
     echo json_encode([
@@ -107,95 +49,7 @@ function respond_from_raw($raw, $me) {
 }
 
 // ===== 案C ハイブリッド：whisperのセグメント時刻 ＋ gpt-4o-transcribe の高精度本文 =====
-// セグメントごとにローカルアライメント（線形）で gpt 本文を割り当てる。長尺でもメモリ安全。
-// whisperの幻聴セグメント（「ご視聴ありがとう」「反復」等）は gpt 本文に対応が無く空になる→落ちる。
-
-// Ws（whisperセグメントの文字列）を win（gptの窓）の先頭から整列し、Wsを全消費したときの
-// 窓側の最良終端インデックスを返す（match+2/mismatch-1/gap-1、窓の末尾ギャップは無料）。
-function local_align_end($Ws, $win) {
-    $L = count($Ws); $M = count($win);
-    if ($L === 0 || $M === 0) return 0;
-    $prev = [];
-    for ($j = 0; $j <= $M; $j++) $prev[$j] = -$j;      // dp[0][j]：Ws未消費で窓をj個スキップ
-    for ($i = 1; $i <= $L; $i++) {
-        $cur = [0 => -$i];
-        $wi = $Ws[$i-1];
-        for ($j = 1; $j <= $M; $j++) {
-            $s = ($wi === $win[$j-1]) ? 2 : -1;
-            $diag = $prev[$j-1] + $s;
-            $up   = $prev[$j] - 1;
-            $left = $cur[$j-1] - 1;
-            $mx = $diag; if ($up > $mx) $mx = $up; if ($left > $mx) $mx = $left;
-            $cur[$j] = $mx;
-        }
-        $prev = $cur;
-    }
-    $best = $prev[0]; $bj = 0;
-    for ($j = 1; $j <= $M; $j++) { if ($prev[$j] >= $best) { $best = $prev[$j]; $bj = $j; } }
-    return $bj;
-}
-
-function build_hybrid($raw, $gptText) {
-    $gptText = collapse_repeats($gptText);           // gptの反復ループ幻聴を畳んでから整列
-    $segs = $raw['segments'] ?? [];
-    $Gall = preg_split('//u', (string)$gptText, -1, PREG_SPLIT_NO_EMPTY);
-    $G = count($Gall);
-    if ($G === 0) return [];
-
-    // (1) 各 gpt 文字に whisper セグメント由来の時刻を割り当てる（セグメント単位ローカル整列）
-    $charTime = array_fill(0, $G, 0.0);
-    $gpos = 0; $ns = count($segs); $lastT = 0.0;
-    foreach ($segs as $idx => $sg) {
-        if ($gpos >= $G) break;
-        $wtext = preg_replace('/\s+/u', '', (string)($sg['text'] ?? ''));
-        $Ws = preg_split('//u', $wtext, -1, PREG_SPLIT_NO_EMPTY);
-        $L = count($Ws);
-        if ($L === 0) continue;
-        $isLast = ($idx === $ns - 1);
-        $wlen = $isLast ? ($G - $gpos) : min($G - $gpos, $L * 2 + 40);
-        $win = array_slice($Gall, $gpos, $wlen);
-        $j = local_align_end($Ws, $win);
-        $t = round((float)($sg['start'] ?? 0), 2);
-        for ($k = $gpos; $k < $gpos + $j; $k++) $charTime[$k] = $t;
-        $gpos += $j;
-        $lastT = $t;
-    }
-    for ($k = $gpos; $k < $G; $k++) $charTime[$k] = $lastT;   // 余り
-    // 時刻を単調増加に補正（整列のゆらぎで前後しても戻さない）
-    $mx = 0.0;
-    for ($k = 0; $k < $G; $k++) { if ($charTime[$k] < $mx) $charTime[$k] = $mx; else $mx = $charTime[$k]; }
-
-    // (2) gpt 本文を区切る。句読点だけに頼らず「間(時刻の飛び＝whisperセグメント境界)」と
-    //     「文字数上限」でも分ける。gpt-4o-transcribe が句読点を返さないことがあり、その場合
-    //     句読点依存だと全文が1塊＝全部 start 0:00 になって使えなくなるため。
-    $PAUSE = 1.0;   // この秒数以上の間があれば文の切れ目とみなす
-    $HARD  = 100;   // 句読点も間も無いときの強制分割(文字)
-    $SOFT  = 40;    // この長さ以上で読点が来たら分ける
-    $out = [];
-    $buf = ''; $bufStart = null; $prevT = null;
-    for ($k = 0; $k < $G; $k++) {
-        $ch = $Gall[$k];
-        $t  = $charTime[$k];
-        // 直前の文字から時刻が飛んだ＝間が空いた→ここまでを確定し、この文字から新しい断片。
-        if ($buf !== '' && $prevT !== null && ($t - $prevT) >= $PAUSE) {
-            $out[] = ['start' => $bufStart, 'end' => $prevT, 'text' => trim($buf)];
-            $buf = ''; $bufStart = null;
-        }
-        if ($bufStart === null) $bufStart = $t;
-        $buf .= $ch;
-        $prevT = $t;
-        $isEnd = preg_match('/[。！？!?\n]/u', $ch);
-        $soft  = (mb_strlen($buf) >= $SOFT && preg_match('/[、]/u', $ch));
-        $hard  = (mb_strlen($buf) >= $HARD);
-        if ($isEnd || $soft || $hard) {
-            $tt = trim($buf);
-            if ($tt !== '') $out[] = ['start' => $bufStart, 'end' => $t, 'text' => $tt];
-            $buf = ''; $bufStart = null;
-        }
-    }
-    if (trim($buf) !== '') $out[] = ['start' => $bufStart ?? $lastT, 'end' => $prevT ?? $lastT, 'text' => trim($buf)];
-    return $out;
-}
+// local_align_end / build_hybrid は transcribe_lib.php に集約（CLIテスト可）。
 
 function respond_from_hybrid($raw, $gptText, $me) {
     echo json_encode([
